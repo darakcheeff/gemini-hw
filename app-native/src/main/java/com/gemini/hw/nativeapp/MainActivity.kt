@@ -916,17 +916,25 @@ fun MainScreen(
                                         shape = RoundedCornerShape(24.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                                     ) {
-                                        Row(modifier = Modifier.padding(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.padding(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Surface(
                                                 shape = RoundedCornerShape(20.dp),
-                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                modifier = Modifier.height(40.dp)
                                             ) {
-                                                Text(
-                                                    text = "Чат",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
-                                                )
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 20.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Чат",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    )
+                                                }
                                             }
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Surface(
@@ -934,11 +942,13 @@ fun MainScreen(
                                                     taskBrowserTarget = "https://gemini.google.com/app" to "Новая задача (Браузер)"
                                                 },
                                                 shape = RoundedCornerShape(20.dp),
-                                                color = Color.Transparent
+                                                color = Color.Transparent,
+                                                modifier = Modifier.height(40.dp)
                                             ) {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    modifier = Modifier.padding(horizontal = 18.dp)
                                                 ) {
                                                     Icon(
                                                         Icons.Default.Bolt,
