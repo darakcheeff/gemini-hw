@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -23,9 +24,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.gemini.hw.core.model.Attachment
 import com.gemini.hw.core.model.CanvasDocument
 import com.gemini.hw.core.model.ChatMessage
 import com.gemini.hw.core.model.MessageRole
+import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun MessageBubble(
@@ -37,10 +41,36 @@ fun MessageBubble(
     onToggleTts: ((ChatMessage) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var isEditing by remember { mutableStateOf(false) }
     var editText by remember(message.text) { mutableStateOf(message.text) }
+    var showThoughts by remember(message.id) { mutableStateOf(false) }
+    var activeVideoFile by remember { mutableStateOf<Pair<File, Attachment>?>(null) }
+    var loadingVideoId by remember { mutableStateOf<String?>(null) }
+    var activeImageAtt by remember { mutableStateOf<Attachment?>(null) }
 
     val isUser = message.role == MessageRole.USER
+
+    activeVideoFile?.let { (file, att) ->
+        VideoPlayerDialog(
+            videoFile = file,
+            title = att.name,
+            downloadUrl = att.downloadUrl ?: att.url,
+            onDismiss = { activeVideoFile = null }
+        )
+    }
+
+    activeImageAtt?.let { att ->
+        val model: Any? = att.url ?: att.localUri
+        if (model != null) {
+            FullscreenImageDialog(
+                imageModel = model,
+                title = att.name,
+                downloadUrl = att.downloadUrl ?: att.url,
+                onDismiss = { activeImageAtt = null }
+            )
+        }
+    }
     val bubbleColor = if (isUser) {
         MaterialTheme.colorScheme.surfaceVariant
     } else {
@@ -83,11 +113,9 @@ fun MessageBubble(
                         }
                     }
                 } else {
-                    // Collapsible Thoughts block if present (always collapsed by default)
-                    if (!isUser && !message.thoughts.isNullOrBlank()) {
-                        var showThoughts by remember(message.id) { mutableStateOf(false) }
+                    // Expanded Thoughts block (only shown when user taps the brain icon below the message)
+                    if (!isUser && !message.thoughts.isNullOrBlank() && showThoughts) {
                         Surface(
-                            onClick = { showThoughts = !showThoughts },
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                             modifier = Modifier
@@ -95,68 +123,170 @@ fun MessageBubble(
                                 .padding(bottom = 8.dp)
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "💭 Ход рассуждений",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Icon(
-                                        if (showThoughts) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (showThoughts) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = message.thoughts ?: "",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = "Ход рассуждений",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = message.thoughts ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
 
                     // Rich formatted markdown text
-                    MarkdownText(
-                        text = message.text,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        isUser = isUser,
-                        onOpenCanvas = { code, lang ->
-                            onOpenCanvas(
-                                CanvasDocument(
-                                    id = "canvas_${message.id}",
-                                    title = "Код (${lang.ifBlank { "snippet" }})",
-                                    content = code,
-                                    language = lang
+                    if (message.text.isNotBlank()) {
+                        MarkdownText(
+                            text = message.text,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            isUser = isUser,
+                            onOpenCanvas = { code, lang ->
+                                onOpenCanvas(
+                                    CanvasDocument(
+                                        id = "canvas_${message.id}",
+                                        title = "Код (${lang.ifBlank { "snippet" }})",
+                                        content = code,
+                                        language = lang
+                                    )
                                 )
-                            )
-                        }
-                    )
+                            }
+                        )
+                    }
 
-                    // Attachments / Generated Images
+                    // Attachments (User uploaded images/files, Generated Images, and Veo Generated Videos)
                     message.attachments.forEach { attachment ->
                         Spacer(modifier = Modifier.height(8.dp))
-                        if (attachment.url != null) {
+                        val isVideoAtt = attachment.isVideo || attachment.mimeType.startsWith("video/")
+                        val mediaSource: Any? = attachment.url ?: attachment.localUri
+                        if (isVideoAtt && attachment.url != null) {
+                            val isThisLoading = loadingVideoId == attachment.id
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(210.dp)
+                                            .background(Color.Black.copy(alpha = 0.85f))
+                                            .clickable(enabled = !isThisLoading) {
+                                                loadingVideoId = attachment.id
+                                                scope.launch {
+                                                    val res = downloadMediaToCache(context, attachment.downloadUrl ?: attachment.url!!, attachment.name)
+                                                    loadingVideoId = null
+                                                    if (res.isSuccess) {
+                                                        activeVideoFile = res.getOrThrow() to attachment
+                                                    } else {
+                                                        Toast.makeText(context, "Не удалось загрузить видео: ${res.exceptionOrNull()?.message}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!attachment.previewUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = attachment.previewUrl,
+                                                contentDescription = attachment.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(56.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (isThisLoading) {
+                                                    CircularProgressIndicator(
+                                                        color = Color.White,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(28.dp)
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        Icons.Default.PlayArrow,
+                                                        contentDescription = "Воспроизвести видео",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(34.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = attachment.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val dlUrl = attachment.downloadUrl ?: attachment.url ?: return@launch
+                                                    Toast.makeText(context, "Скачивание видео...", Toast.LENGTH_SHORT).show()
+                                                    val res = saveMediaToPublicStorage(context, dlUrl, attachment.name, "video/mp4")
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (res.isSuccess) "Видео сохранено" else "Ошибка: ${res.exceptionOrNull()?.message}",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Download,
+                                                contentDescription = "Скачать видео",
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (mediaSource != null && (attachment.mimeType.startsWith("image/") || attachment.isGenerated)) {
                             AsyncImage(
-                                model = attachment.url,
+                                model = mediaSource,
                                 contentDescription = attachment.name,
                                 contentScale = ContentScale.FillWidth,
                                 onError = { err ->
-                                    android.util.Log.w("MessageBubble", "Image load failed for ${attachment.url}: ${err.result.throwable.message}")
+                                    android.util.Log.w("MessageBubble", "Image load failed for $mediaSource: ${err.result.throwable.message}")
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 120.dp, max = 360.dp)
                                     .clip(RoundedCornerShape(8.dp))
+                                    .clickable { activeImageAtt = attachment }
                             )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(attachment.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
                         }
                     }
 
@@ -287,6 +417,21 @@ fun MessageBubble(
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                // Compact Brain icon to toggle Thoughts (replaces large top banner)
+                if (!isUser && !message.thoughts.isNullOrBlank()) {
+                    IconButton(
+                        onClick = { showThoughts = !showThoughts },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Psychology,
+                            contentDescription = "Ход рассуждений",
+                            modifier = Modifier.size(16.dp),
+                            tint = if (showThoughts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

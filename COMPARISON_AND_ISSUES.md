@@ -150,3 +150,71 @@
 - **Метод устранения**:
   1. Удалить хардкод `c_china_1` и `c_china_2` и фейковую генерацию ID в `createNotebook`.
   2. Убрать из меню неиспользуемые/локальные разделы («Боты (Gems)», а также «Запланированное» и «Задачи (Spark)», пока для них не реализована реальная серверная синхронизация).
+
+---
+
+### 2.11. Генерация, просмотр и сохранение видео (Veo / `generated_video_content`)
+- **Локация**: [GeminiWebClient.kt](file:///home/tech/gemini_hw/core/src/main/java/com/gemini/hw/core/network/GeminiWebClient.kt), [MessageBubble.kt](file:///home/tech/gemini_hw/app-native/src/main/java/com/gemini/hw/nativeapp/ui/components/MessageBubble.kt)
+- **Суть проблемы**:
+  1. При запросе генерации видео (например, «Преврати это изображение в видео») сервер возвращает в тексте ответа служебный плейсхолдер `http://googleusercontent.com/generated_video_content/<id>`, а реальная ссылка на видеопоток и превью лежат в полях ответа кандидата (`StreamGenerate` и `hNvQHb`).
+  2. Сейчас `GeminiWebClient` не парсит видео-вложения и не удаляет плейсхолдер `generated_video_content`, поэтому пользователь видит сырую некликабельную ссылку вместо видео.
+  3. В `MessageBubble.kt` нет плеера для видео-вложений, а также нет скачивания сгенерированного `.mp4` (с авторизационными cookie) в память/галерею устройства.
+- **Метод устранения**:
+  1. **Точная структура ответа (снята с `hNvQHb` через DevTools)**:
+     - Видео-объект лежит в `cand[12][0]["60"][0][0]`: имя файла `[0][0][2]` (`video.mp4`), MIME-тип `[0][0][11]` (`video/mp4`), URL превью/потока `[0][0][7][0]` (`https://lh3.googleusercontent.com/gg/...`), прямой URL скачивания `.mp4` `[0][0][7][1]` (`https://contribution.usercontent.google.com/download?c=...`), постер `[8][7][1]`.
+     - Извлекать это в `Attachment(name = "video.mp4", mimeType = "video/mp4", url = downloadOrStreamUrl, isGenerated = true)` как в `StreamGenerate`, так и в `hNvQHb`.
+  2. Удалять служебный плейсхолдер `https?://googleusercontent\.com/generated_video_content/\d+` в `sanitizeModelText`.
+  3. В `MessageBubble.kt` реализовать отображение видео-карточки со встроенным воспроизведением (с передачей `Cookie` / `User-Agent` / `Referer` через `OkHttp` / `Media3` или `VideoView` + локальный кэш), полноэкранным режимом, кнопкой скачивания `.mp4` в галерею/Загрузки и кнопкой «Поделиться» — аналогично официальному клиенту Gemini.
+
+---
+
+### 2.12. Вложения пользователя и сгенерированные изображения не отображаются в истории чата (`hNvQHb`)
+- **Локация**: [GeminiWebClient.kt:880-1005](file:///home/tech/gemini_hw/core/src/main/java/com/gemini/hw/core/network/GeminiWebClient.kt#L880-L1005), [MessageBubble.kt:144-160](file:///home/tech/gemini_hw/app-native/src/main/java/com/gemini/hw/nativeapp/ui/components/MessageBubble.kt#L144-L160)
+- **Суть проблемы**:
+  1. **Сгенерированные изображения в истории**: при повторном открытии чата через `hNvQHb` вместо картинки показывается сырой текст `http://googleusercontent.com/image_generation_content/1_1177`. Причина: `getConversationMessages` ищет URL через regex по `firstCand.toString()`, а `org.json.JSONArray.toString()` на Android экранирует слэши как `\/` (`https:\/\/lh3.googleusercontent.com\/gg-dl\/...`), из-за чего regex не срабатывает; к тому же `attachments` у `ChatMessage` в `hNvQHb` вообще не заполняются.
+  2. **Вложения пользователя в истории**: при загрузке истории через `hNvQHb` парсер извлекает только текст запроса (`turn[2][0][0]`), но игнорирует прикреплённые пользователем фото/файлы (из `turn[2]`), поэтому в пузыре пользователя не видно отправленной фотографии. Кроме того, в `MessageBubble.kt` нужно отображать как удалённые (`attachment.url`), так и локальные (`attachment.localUri`) изображения/чипы вложений.
+- **Метод устранения**:
+  1. В `getConversationMessages` (`hNvQHb`) заменить regex по `firstCand.toString()` на парсинг реальных структур (подтверждено по дампу `hNvQHb`):
+     - Сгенерированные изображения лежат в `cand[12][7][0][0]`: имя `[0][3][2]`, URL отображения `[0][3][3]` (`https://lh3.googleusercontent.com/gg/...`), URL скачивания оригинала `[3][22][7][1]` (`https://contribution.usercontent.google.com/download?c=...`) + рекурсивный fallback по `JSONArray` (без `toString()`). Складывать в `attachments` сообщения модели и вырезать `image_generation_content/...` из текста.
+  2. Добавить парсинг пользовательских вложений из `turn[2][0][4][0][3]` (и fallback `[4]`): имя файла `[i][2]` и URL изображения `[i][3]` (`https://lh3.googleusercontent.com/gg/...`). В `MessageBubble.kt` отображать превью как для `attachment.url`, так и для `attachment.localUri`.
+
+---
+
+### 2.13. Компактная кнопка «Ход рассуждений» (иконка мозга вместо большой плашки)
+- **Локация**: [MessageBubble.kt:86-125,215-265](file:///home/tech/gemini_hw/app-native/src/main/java/com/gemini/hw/nativeapp/ui/components/MessageBubble.kt#L86-L125)
+- **Суть проблемы**:
+  - Даже в свёрнутом состоянии полноширинная плашка `💭 Ход рассуждений` внутри пузыря ответа занимает заметную высоту на каждом сообщении с рассуждениями и перегружает чат.
+- **Метод устранения**:
+  - Убрать верхнюю плашку `💭 Ход рассуждений` из пузыря ответа.
+  - Добавить компактную иконку мозга (`Icons.Default.Psychology`) в ряд мелких кнопок действий под сообщением модели (рядом с «Копировать», «Озвучить», «Создать ветвь в новом чате»), видимую только когда `!message.thoughts.isNullOrBlank()`.
+  - По нажатию на иконку мозга показывать/скрывать текст рассуждений (свёрнуто по умолчанию; подсветка иконки, когда рассуждения раскрыты).
+
+---
+
+### 2.14. Сворачиваемый список «Блокноты» в боковом меню (свёрнут по умолчанию)
+- **Локация**: [MainActivity.kt](file:///home/tech/gemini_hw/app-native/src/main/java/com/gemini/hw/nativeapp/MainActivity.kt) (`ModalDrawerSheet`)
+- **Суть проблемы**:
+  - Раздел «Блокноты» в Drawer всегда развёрнут целиком (10+ пунктов занимают весь экран), из-за чего список «Недавние» с обычными чатами уезжает далеко вниз и требует длинного скролла.
+- **Метод устранения**:
+  - Сделать заголовок «Блокноты» кликабельным (со стрелкой `ExpandMore` / `ExpandLess` и счётчиком или компактной кнопкой `+` для нового блокнота).
+  - По умолчанию при открытии приложения/меню раздел «Блокноты» должен быть **свёрнут**, чтобы сразу под ним были видны «Недавние» чаты; по нажатию на заголовок список блокнотов разворачивается/сворачивается.
+
+---
+
+### 2.15. Поддержка режима «Задача» (Spark / `remy_actor_gemini_app`): отображение в истории, открытие и создание
+- **Локация**: [GeminiWebClient.kt:550-610,805-830](file:///home/tech/gemini_hw/core/src/main/java/com/gemini/hw/core/network/GeminiWebClient.kt#L550-L610), [MainActivity.kt](file:///home/tech/gemini_hw/app-native/src/main/java/com/gemini/hw/nativeapp/MainActivity.kt), [ChatEntities.kt](file:///home/tech/gemini_hw/core/src/main/java/com/gemini/hw/core/model/ChatEntities.kt)
+- **Суть проблемы**:
+  - Чаты, созданные в режиме «Задача» (например, `тикет в IONOS`), не приходят в нашем приложении (и в старом официальном клиенте на Android 10), потому что `getConversations()` шлёт `MaZiqc` с фильтром `[50, null, [0, null, 1]]`, который возвращает только обычные чаты (`type=1`).
+- **Снятые с веб-версии `gemini.google.com` эндпоинты и форматы**:
+  1. **Список «Все» (чаты + задачи)**: `MaZiqc` с фильтром `[25, null, [null, null, 1, null, null, null, null, null, null, 1]]` (`index 0 = null`, `index 9 = 1`).
+     - У задачи в ответе `MaZiqc`: `item[0]` = `"c_..."`, `item[1]` = заголовок, `item[19]` = `true` (флаг непрочитанности — синяя точка), `item[21]` = `"v1/default/remy_actor_gemini_app/<uuid>"`, `item[24]` = `4` (у обычных чатов `1`).
+  2. **Открытие задачи**:
+     - `hNvQHb` с расширенным payload: `["c_...", 10, null, 1, [1], [4, 52, 12], null, 1]` (у нас сейчас `[0], [4]`).
+     - `mXV10b` с payload `["c_..."]` — возвращает метаданные/статус/сводку задачи (`remy_actor`).
+     - `MUAZcd` с `[null, [["unread_metadata"]], ["c_...", null, null, null, null, null, [["c_...", "r_..."], 0]]]` — сбрасывает индикатор непрочитанности (синюю точку).
+  3. **Запуск новой задачи и «Компьютер используется...» (облачный браузер)**:
+     - При отправке промпта в режиме «Задача» веб-клиент использует **не** `StreamGenerate`, а двунаправленный Google WebChannel (`POST https://geminiweb-pa.clients6.google.com/v1/processSession?VER=8&...`) с base64-protobuf `req0___data__=...` + трансляцию экрана удалённого браузера («Компьютер используется...») и запросы разрешений/вмешательства пользователя.
+- **Метод устранения**:
+  1. Обновить фильтр `MaZiqc` в `getConversations()` на `[50, null, [null, null, 1, null, null, null, null, null, null, 1]]`, парсить признак задачи (`isTask` / `isUnread`) и отображать в Drawer (с фильтром «Все / Чаты / Задачи» и синей точкой).
+  2. Обновить payload `hNvQHb` до `[1], [4, 52, 12]` и поддержать подгрузку метаданных задачи (`mXV10b`) и сброс `unread_metadata` (`MUAZcd`) для нативного просмотра истории и результатов задач.
+  3. Для создания новой задачи и интерактивного просмотра «Компьютер используется...» (живой удалённый браузер через `geminiweb-pa.clients6.google.com/v1/processSession`) использовать встроенный авторизованный `WebView` поверх текущей сессии `CookieManager` (кнопка/переключатель `Чат` | `Задача` и кнопка «Открыть браузер задачи» у активной задачи), чтобы не дублировать проприетарный WebChannel/WebRTC клиент вручную.

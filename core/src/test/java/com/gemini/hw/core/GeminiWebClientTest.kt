@@ -166,6 +166,27 @@ TL;DR: Примерно 6 750 шагов."""
         assertTrue(combinedThoughts.contains("python?code_reference"))
         assertTrue(combinedThoughts.contains("6750"))
     }
+
+    @Test
+    fun testSanitizeModelTextRemovesVideoAndImagePlaceholders() {
+        val raw = "Ваше видео готово!\n\nhttp://googleusercontent.com/generated_video_content/9484193722921855608\nhttp://googleusercontent.com/image_generation_content/1_1177"
+        val cleaned = GeminiWebClient.sanitizeModelText(raw)
+        assertEquals("Ваше видео готово!", cleaned)
+    }
+
+    @Test
+    fun testParseTaskConversationFromMaZiqc() {
+        val authRepo = MockAuthRepository()
+        val client = GeminiWebClient(authRepo)
+        val inner = """[null,null,[["c_f14e34f893ee41b9","тикет в IONOS",false,null,null,[1797962062,0],[null,1],null,null,null,null,null,null,null,null,null,null,null,null,true,null,"v1/default/remy_actor_gemini_app/uuid-1",3,6,4]]]"""
+        val escaped = inner.replace("\"", "\\\"")
+        val body = """[["wrb.fr","MaZiqc","$escaped"]]"""
+        val (convos, _) = client.parseConversationsWithToken(body)
+        assertEquals(1, convos.size)
+        assertEquals("c_f14e34f893ee41b9", convos[0].id)
+        assertTrue(convos[0].isTask)
+        assertTrue(convos[0].isUnread)
+    }
 }
 
 class MockAuthRepository : AuthRepository(null) {

@@ -11,7 +11,10 @@ data class Conversation(
     val modelId: String? = null,
     val isPinned: Boolean = false,
     val notebookId: String? = null,
-    val dateText: String? = null
+    val dateText: String? = null,
+    val isTask: Boolean = false,
+    val isUnread: Boolean = false,
+    val taskSummary: String? = null
 )
 
 enum class MessageRole {
@@ -29,7 +32,9 @@ data class Attachment(
     val localUri: String? = null,
     val sizeBytes: Long = 0,
     val isGenerated: Boolean = false,
-    val isVideo: Boolean = false
+    val isVideo: Boolean = false,
+    val downloadUrl: String? = null,
+    val previewUrl: String? = null
 )
 
 @Serializable

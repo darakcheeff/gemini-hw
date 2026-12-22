@@ -421,11 +421,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentConversationId.value = conversationId
         _messages.value = emptyList()
         if (!conversationId.isNullOrBlank()) {
+            val targetConvo = _conversations.value.firstOrNull { it.id == conversationId }
+            if (targetConvo?.isUnread == true) {
+                _conversations.value = _conversations.value.map {
+                    if (it.id == conversationId) it.copy(isUnread = false) else it
+                }
+            }
             viewModelScope.launch {
                 _isLoading.value = true
                 val msgResult = client.getConversationMessages(conversationId)
                 if (msgResult.isSuccess) {
-                    _messages.value = msgResult.getOrThrow()
+                    val loaded = msgResult.getOrThrow()
+                    _messages.value = loaded
+                    if (targetConvo?.isUnread == true) {
+                        val lastRespId = loaded.lastOrNull { !it.responseId.isNullOrBlank() }?.responseId
+                        client.markConversationRead(conversationId, lastRespId)
+                    }
+                }
+                if (targetConvo?.isTask == true) {
+                    val metaRes = client.getTaskMetadata(conversationId)
+                    val summary = metaRes.getOrNull()
+                    if (!summary.isNullOrBlank()) {
+                        _conversations.value = _conversations.value.map {
+                            if (it.id == conversationId) it.copy(taskSummary = summary) else it
+                        }
+                    }
                 }
                 _isLoading.value = false
             }

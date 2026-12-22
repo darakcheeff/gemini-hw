@@ -121,6 +121,20 @@ fun MainScreen(
     var showSparkDialog by remember { mutableStateOf(false) }
     var showScheduledDialog by remember { mutableStateOf(false) }
     var showAddSourceDialog by remember { mutableStateOf(false) }
+    var notebooksExpanded by remember { mutableStateOf(false) }
+    var drawerFilter by remember { mutableStateOf("all") }
+    var taskBrowserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    taskBrowserTarget?.let { (url, title) ->
+        TaskBrowserDialog(
+            url = url,
+            title = title,
+            onDismiss = {
+                taskBrowserTarget = null
+                viewModel.refreshConversations()
+            }
+        )
+    }
 
     var selectedConvoForMenu by remember { mutableStateOf<Conversation?>(null) }
     var selectedNotebookChatForMenu by remember { mutableStateOf<Conversation?>(null) }
@@ -451,100 +465,165 @@ fun MainScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 LazyColumn(modifier = Modifier.weight(1f)) {
-                    // --- Блокноты Section (as in 2.png) ---
+                    // --- Блокноты Section (collapsed by default for compactness) ---
                     item {
-                        Text(
-                            "Блокноты",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        )
-                    }
-                    item {
-                        NavigationDrawerItem(
-                            label = { Text("Новый блокнот") },
-                            icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                            selected = false,
-                            onClick = {
-                                coroutineScope.launch { drawerState.close() }
-                                showCreateNotebookDialog = true
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                        )
-                    }
-                    if (notebooks.isNotEmpty()) {
-                        items(notebooks) { nb ->
-                            var showItemMenu by remember { mutableStateOf(false) }
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
-                                NavigationDrawerItem(
-                                    label = { Text(nb.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
-                                    badge = {
-                                        IconButton(
-                                            onClick = { showItemMenu = true },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(Icons.Default.MoreVert, contentDescription = "Меню", modifier = Modifier.size(16.dp))
-                                        }
-                                    },
-                                    selected = currentNotebook?.id == nb.id,
-                                    onClick = {
-                                        coroutineScope.launch { drawerState.close() }
-                                        viewModel.openNotebook(nb)
-                                    }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { notebooksExpanded = !notebooksExpanded }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (notebooks.isNotEmpty()) "Блокноты (${notebooks.size})" else "Блокноты",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    if (notebooksExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (notebooksExpanded) "Свернуть блокноты" else "Развернуть блокноты",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    coroutineScope.launch { drawerState.close() }
+                                    showCreateNotebookDialog = true
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "Новый блокнот",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (notebooksExpanded) {
+                        item {
+                            NavigationDrawerItem(
+                                label = { Text("Новый блокнот") },
+                                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                selected = false,
+                                onClick = {
+                                    coroutineScope.launch { drawerState.close() }
+                                    showCreateNotebookDialog = true
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (notebooks.isNotEmpty()) {
+                            items(notebooks) { nb ->
+                                var showItemMenu by remember { mutableStateOf(false) }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+                                    NavigationDrawerItem(
+                                        label = { Text(nb.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
+                                        badge = {
+                                            IconButton(
+                                                onClick = { showItemMenu = true },
+                                                modifier = Modifier.size(24.dp)
+                                            ) {
+                                                Icon(Icons.Default.MoreVert, contentDescription = "Меню", modifier = Modifier.size(16.dp))
+                                            }
+                                        },
+                                        selected = currentNotebook?.id == nb.id,
+                                        onClick = {
+                                            coroutineScope.launch { drawerState.close() }
+                                            viewModel.openNotebook(nb)
+                                        }
+                                    )
 
-                                DropdownMenu(
-                                    expanded = showItemMenu,
-                                    onDismissRequest = { showItemMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Переименовать") },
-                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                        onClick = {
-                                            showItemMenu = false
-                                            notebookToRename = nb
+                                    DropdownMenu(
+                                        expanded = showItemMenu,
+                                        onDismissRequest = { showItemMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Переименовать") },
+                                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                            onClick = {
+                                                showItemMenu = false
+                                                notebookToRename = nb
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                            onClick = {
+                                                showItemMenu = false
+                                                notebookToDelete = nb
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            NavigationDrawerItem(
+                                label = { Text("Все блокноты") },
+                                icon = { Icon(Icons.Default.MoreVert, contentDescription = null) },
+                                selected = false,
+                                onClick = {
+                                    coroutineScope.launch { drawerState.close() }
+                                    showNotebooksDialog = true
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    // --- Недавние (Чаты и Задачи) Section ---
+                    item {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        HorizontalDivider()
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (isLoggedIn) "Недавние" else "История чатов (требуется вход)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (isLoggedIn && conversations.any { it.isTask }) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf("all" to "Все", "chats" to "Чаты", "tasks" to "Задачи").forEach { (key, label) ->
+                                        val selected = drawerFilter == key
+                                        Surface(
+                                            onClick = { drawerFilter = key },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
                                         }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                        onClick = {
-                                            showItemMenu = false
-                                            notebookToDelete = nb
-                                        }
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
-                    item {
-                        NavigationDrawerItem(
-                            label = { Text("Все блокноты") },
-                            icon = { Icon(Icons.Default.MoreVert, contentDescription = null) },
-                            selected = false,
-                            onClick = {
-                                coroutineScope.launch { drawerState.close() }
-                                showNotebooksDialog = true
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                        )
+
+                    val filteredConvos = when (drawerFilter) {
+                        "chats" -> conversations.filter { !it.isTask }
+                        "tasks" -> conversations.filter { it.isTask }
+                        else -> conversations
                     }
 
-                    // --- Недавние Section (as in 2.png) ---
-                    item {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        HorizontalDivider()
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            if (isLoggedIn) "Недавние" else "История чатов (требуется вход)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        )
-                    }
-
-                    if (conversations.isEmpty()) {
+                    if (filteredConvos.isEmpty()) {
                         item {
                             Text(
                                 if (isLoggedIn) "Чатов пока нет" else "Войдите в аккаунт для загрузки истории",
@@ -554,7 +633,7 @@ fun MainScreen(
                             )
                         }
                     } else {
-                        items(conversations) { convo ->
+                        items(filteredConvos) { convo ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -575,14 +654,38 @@ fun MainScreen(
                                     )
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
-                                Text(
-                                    convo.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (convo.id == currentConvoId && currentNotebook == null) MaterialTheme.colorScheme.onSecondaryContainer
-                                    else MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (convo.isTask) {
+                                        Icon(
+                                            Icons.Default.Bolt,
+                                            contentDescription = "Задача",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        convo.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (convo.id == currentConvoId && currentNotebook == null) MaterialTheme.colorScheme.onSecondaryContainer
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (convo.isUnread) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -808,10 +911,100 @@ fun MainScreen(
                                         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+                                    Spacer(modifier = Modifier.height(24.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    ) {
+                                        Row(modifier = Modifier.padding(4.dp)) {
+                                            Surface(
+                                                shape = RoundedCornerShape(20.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    text = "Чат",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Surface(
+                                                onClick = {
+                                                    taskBrowserTarget = "https://gemini.google.com/app" to "Новая задача (Браузер)"
+                                                },
+                                                shape = RoundedCornerShape(20.dp),
+                                                color = Color.Transparent
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Bolt,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "Задача",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     } else {
+                        val activeTaskConvo = conversations.firstOrNull { it.id == currentConvoId && it.isTask }
+                        if (activeTaskConvo != null) {
+                            item(key = "task_banner_${activeTaskConvo.id}") {
+                                Surface(
+                                    onClick = {
+                                        val cleanId = activeTaskConvo.id.removePrefix("c_")
+                                        taskBrowserTarget = "https://gemini.google.com/app/$cleanId" to activeTaskConvo.title
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Bolt,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = activeTaskConvo.taskSummary ?: "Задача в режиме браузера",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(
+                                            Icons.Default.OpenInNew,
+                                            contentDescription = "Открыть браузер задачи",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         items(messages, key = { it.id }) { msg ->
                             MessageBubble(
                                 message = msg,

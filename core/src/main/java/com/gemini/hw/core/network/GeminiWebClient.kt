@@ -445,43 +445,7 @@ class GeminiWebClient(
                                 val (cleanReply, extractedThoughts) = extractToolCodeBlocks(replyChunk, rawThoughts)
                                 replyChunk = cleanReply
 
-                                val generatedAttachments = mutableListOf<Attachment>()
-
-                                fun inspectForImages(obj: Any?) {
-                                    if (obj is JSONArray) {
-                                        for (idx in 0 until obj.length()) {
-                                            inspectForImages(obj.opt(idx))
-                                        }
-                                    } else if (obj is String) {
-                                        // Only keep genuine Imagen generated URLs; skip service icons/logos (gstatic, google.com, etc.)
-                                        if (obj.startsWith("https://lh3.googleusercontent.com/gg-dl/") ||
-                                            obj.startsWith("https://lh3.googleusercontent.com/gg/") ||
-                                            obj.contains("work.fife.usercontent.google.com")) {
-                                            if (generatedAttachments.none { it.url == obj }) {
-                                                generatedAttachments.add(
-                                                    Attachment(
-                                                        id = "gen_img_${System.currentTimeMillis()}_${generatedAttachments.size}",
-                                                        name = "Сгенерированное изображение",
-                                                        mimeType = "image/jpeg",
-                                                        url = obj,
-                                                        isGenerated = true
-                                                    )
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (firstCandidate != null) {
-                                    inspectForImages(firstCandidate)
-                                }
-
-                                val firstRealUrl = generatedAttachments.firstOrNull()?.url
-                                if (firstRealUrl != null && replyChunk.contains("image_generation_content")) {
-                                    replyChunk = replyChunk.replace(
-                                        Regex("""https?://googleusercontent\.com/image_generation_content/[^\s\)\"\'\]]+"""),
-                                        "![Сгенерированное изображение]($firstRealUrl)"
-                                    )
-                                }
+                                val generatedAttachments = extractCandidateMedia(firstCandidate)
 
                                 var canvasDoc: CanvasDocument? = null
                                 val cand30 = firstCandidate?.optJSONArray(30)
@@ -562,8 +526,8 @@ class GeminiWebClient(
             val allConvos = mutableListOf<Conversation>()
             var continuationToken: String? = null
 
-            // Fetch page 1
-            val fReq1 = "[[[\"MaZiqc\",\"[50,null,[0,null,1]]\",null,\"generic\"]]]"
+            // Fetch page 1 (filter [null,null,1,null,null,null,null,null,null,1] includes both regular chats and Spark/remy_actor tasks)
+            val fReq1 = "[[[\"MaZiqc\",\"[50,null,[null,null,1,null,null,null,null,null,null,1]]\",null,\"generic\"]]]"
             val postData1 = "f.req=" + URLEncoder.encode(fReq1, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
             val url1 = "$BATCH_EXECUTE_URL?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
 
@@ -573,7 +537,7 @@ class GeminiWebClient(
 
             // If there are more conversations, fetch page 2 (to cover all 85+ chats)
             if (!continuationToken.isNullOrBlank()) {
-                val fReq2 = "[[[\"MaZiqc\",\"[50,\\\"${continuationToken.replace("\"", "\\\"")}\\\",[0,null,1]]\",null,\"generic\"]]]"
+                val fReq2 = "[[[\"MaZiqc\",\"[50,\\\"${continuationToken.replace("\"", "\\\"")}\\\",[null,null,1,null,null,null,null,null,null,1]]\",null,\"generic\"]]]"
                 val postData2 = "f.req=" + URLEncoder.encode(fReq2, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
                 val url2 = "$BATCH_EXECUTE_URL?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
                 val (page2Convos, _) = fetchMaZiqcPage(url2, postData2, cookie)
@@ -741,13 +705,19 @@ class GeminiWebClient(
                             val timeArr = sub.optJSONArray(5)
                             val timeSec = timeArr?.optLong(0, 0L) ?: 0L
                             val dateLabel = formatTimestamp(timeSec)
+                            val actorRef = sub.optString(21, "")
+                            val itemType = sub.optInt(24, 1)
+                            val isTask = itemType == 4 || actorRef.contains("remy_actor")
+                            val isUnread = sub.optBoolean(19, false)
 
                             result.add(
                                 Conversation(
                                     id = finalId,
                                     title = title.ifBlank { "Новый чат" },
                                     notebookId = projectRef,
-                                    dateText = dateLabel.ifBlank { null }
+                                    dateText = dateLabel.ifBlank { null },
+                                    isTask = isTask,
+                                    isUnread = isUnread
                                 )
                             )
                         }
@@ -811,7 +781,7 @@ class GeminiWebClient(
                 put(null)
                 put(1)
                 put(JSONArray().put(1))
-                put(JSONArray().put(4))
+                put(JSONArray().put(4).put(52).put(12))
                 put(null)
                 put(1)
             }
@@ -914,12 +884,15 @@ class GeminiWebClient(
                                             else -> "🎤 [Голосовой разговор]"
                                         }
 
+                                        val userAttachments = extractUserAttachments(turn.optJSONArray(2))
+
                                         chronologicalList.add(
                                             ChatMessage(
                                                 id = "u_$turnId",
                                                 conversationId = conversationId,
                                                 role = MessageRole.USER,
-                                                text = finalUserText
+                                                text = finalUserText,
+                                                attachments = userAttachments
                                             )
                                         )
 
@@ -928,6 +901,7 @@ class GeminiWebClient(
                                         var modelThoughts: String? = null
                                         var modelChoiceId: String? = null
                                         var canvasDoc: CanvasDocument? = null
+                                        var modelAttachments: List<Attachment> = emptyList()
                                         for (idx in listOf(3, 2, 4)) {
                                             val cArr = turn.optJSONArray(idx)
                                             if (cArr != null) {
@@ -938,6 +912,10 @@ class GeminiWebClient(
                                                     modelThoughts = firstCand.optJSONArray(37)?.optJSONArray(0)?.optString(0, "")
                                                         ?.ifBlank { null }
                                                         ?: firstCand.optJSONArray(37)?.optString(0, "")?.ifBlank { null }
+                                                    val extractedMedia = extractCandidateMedia(firstCand)
+                                                    if (extractedMedia.isNotEmpty()) {
+                                                        modelAttachments = extractedMedia
+                                                    }
                                                     val cand30 = firstCand.optJSONArray(30)
                                                     if (cand30 != null && cand30.length() > 0) {
                                                         val cItem = cand30.optJSONArray(0)
@@ -976,16 +954,8 @@ class GeminiWebClient(
                                                     val m1 = parts?.optJSONArray(0)?.optString(0, "") ?: ""
                                                     val m2 = if (m1.isEmpty()) parts?.optString(0, "") ?: "" else m1
                                                     val m3 = if (m2.isEmpty()) firstCand.optString(1, "") else m2
-                                                    if (m3.isNotBlank()) {
-                                                        val candStr = firstCand.toString()
-                                                        val ggDlRegex = Regex("""https://[a-zA-Z0-9.\-_/]*googleusercontent\.com/(?:gg-dl|gg)/[^\s\)\"\'\]]+""")
-                                                        val foundGg = ggDlRegex.findAll(candStr).map { it.value }.toList()
-                                                        val replaced = if (foundGg.isNotEmpty()) {
-                                                            m3.replace(Regex("""http://googleusercontent\.com/image_generation_content/\d+_\d+"""), foundGg.first())
-                                                        } else {
-                                                            m3
-                                                        }
-                                                        val sanitized = sanitizeModelText(replaced)
+                                                    if (m3.isNotBlank() || modelAttachments.isNotEmpty()) {
+                                                        val sanitized = sanitizeModelText(m3)
                                                         val (cleanModelText, combinedThoughts) = extractToolCodeBlocks(sanitized, modelThoughts)
                                                         modelText = cleanModelText
                                                         modelThoughts = combinedThoughts
@@ -994,7 +964,7 @@ class GeminiWebClient(
                                                 }
                                             }
                                         }
-                                        if (modelText.isNotBlank() || canvasDoc != null) {
+                                        if (modelText.isNotBlank() || canvasDoc != null || modelAttachments.isNotEmpty()) {
                                             chronologicalList.add(
                                                 ChatMessage(
                                                     id = "m_$turnId",
@@ -1002,6 +972,7 @@ class GeminiWebClient(
                                                     role = MessageRole.MODEL,
                                                     text = modelText,
                                                     thoughts = modelThoughts,
+                                                    attachments = modelAttachments,
                                                     canvas = canvasDoc,
                                                     responseId = turnId,
                                                     choiceId = modelChoiceId
@@ -1811,6 +1782,55 @@ class GeminiWebClient(
         }
     }
 
+    /**
+     * Fetch task metadata/summary via mXV10b RPC.
+     */
+    suspend fun getTaskMetadata(conversationId: String): Result<String?> = withContext(Dispatchers.IO) {
+        try {
+            val payload = JSONArray().put(conversationId)
+            val res = callBatchexecuteRPC("mXV10b", payload.toString())
+            if (res.isSuccess) {
+                val arr = JSONArray(res.getOrThrow())
+                val item = arr.optJSONArray(0)
+                val summary = item?.optString(6, "")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: item?.optString(15, "")?.takeIf { it.isNotBlank() && it != "null" }
+                Result.success(summary)
+            } else {
+                Result.failure(res.exceptionOrNull() ?: Exception("mXV10b failed"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Clear unread indicator (blue dot) on a task/conversation via MUAZcd unread_metadata RPC.
+     */
+    suspend fun markConversationRead(conversationId: String, lastResponseId: String?): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val respPair = if (!lastResponseId.isNullOrBlank()) {
+                JSONArray().apply {
+                    put(JSONArray().put(conversationId).put(lastResponseId))
+                    put(0)
+                }
+            } else JSONObject.NULL
+            val convoObj = JSONArray().apply {
+                put(conversationId)
+                for (i in 1..5) put(JSONObject.NULL)
+                put(respPair)
+            }
+            val payload = JSONArray().apply {
+                put(JSONObject.NULL)
+                put(JSONArray().put(JSONArray().put("unread_metadata")))
+                put(convoObj)
+            }
+            val res = callBatchexecuteRPC("MUAZcd", payload.toString())
+            Result.success(res.isSuccess)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
         const val GEMINI_APP_URL = "https://gemini.google.com/app"
@@ -1821,8 +1841,166 @@ class GeminiWebClient(
         internal fun sanitizeModelText(raw: String): String {
             return raw
                 .replace(Regex("""https?://googleusercontent\.com/immersive_entry_chip/\d+"""), "")
+                .replace(Regex("""https?://googleusercontent\.com/generated_video_content/\d+"""), "")
+                .replace(Regex("""https?://googleusercontent\.com/image_generation_content/\d+_\d+"""), "")
                 .replace(Regex("""\n{3,}"""), "\n\n")
                 .trim()
+        }
+
+        /**
+         * Extracts user-uploaded attachments from hNvQHb turn[2].
+         * Verified path: turn[2][0][4][0][3][i] -> [2]=filename, [3]=https://lh3.googleusercontent.com/gg/...
+         */
+        internal fun extractUserAttachments(turn2: JSONArray?): List<Attachment> {
+            if (turn2 == null) return emptyList()
+            val result = mutableListOf<Attachment>()
+            val seenUrls = mutableSetOf<String>()
+            val root = turn2.optJSONArray(0)?.optJSONArray(4)?.optJSONArray(0)
+            if (root != null) {
+                for (groupIdx in listOf(3, 4)) {
+                    val items = root.optJSONArray(groupIdx) ?: continue
+                    for (i in 0 until items.length()) {
+                        val item = items.optJSONArray(i) ?: continue
+                        val name = item.optString(2, "").takeIf { it.isNotBlank() && it != "null" } ?: "Вложение"
+                        val url = item.optString(3, "").takeIf { it.startsWith("https://") } ?: continue
+                        if (seenUrls.add(url)) {
+                            val lower = name.lowercase()
+                            val mime = when {
+                                lower.endsWith(".png") -> "image/png"
+                                lower.endsWith(".webp") -> "image/webp"
+                                lower.endsWith(".mp4") -> "video/mp4"
+                                lower.endsWith(".pdf") -> "application/pdf"
+                                else -> "image/jpeg"
+                            }
+                            result.add(
+                                Attachment(
+                                    id = "u_att_${i}_${url.hashCode()}",
+                                    name = name,
+                                    mimeType = mime,
+                                    url = url,
+                                    previewUrl = url,
+                                    isGenerated = false,
+                                    isVideo = mime.startsWith("video/")
+                                )
+                            )
+                        }
+                    }
+                    if (result.isNotEmpty()) break
+                }
+            }
+            return result
+        }
+
+        /**
+         * Extracts generated videos (Veo: cand[12][0]["60"]) and generated images (Imagen: cand[12][7] + recursive gg/gg-dl fallback)
+         * from a candidate JSONArray (works for both StreamGenerate and hNvQHb without JSONArray.toString() slash escaping issues).
+         */
+        internal fun extractCandidateMedia(cand: JSONArray?): List<Attachment> {
+            if (cand == null) return emptyList()
+            val result = mutableListOf<Attachment>()
+            val seenUrls = mutableSetOf<String>()
+
+            // 1. Generated videos: cand[12][0]["60"][0][0]
+            val cand12 = cand.optJSONArray(12)
+            val metaObj = cand12?.optJSONArray(0)?.optJSONObject(0)
+                ?: cand12?.optJSONObject(0)
+            val videoList = metaObj?.optJSONArray("60")
+            if (videoList != null) {
+                for (vIdx in 0 until videoList.length()) {
+                    val vEntry = videoList.optJSONArray(vIdx)?.optJSONArray(0) ?: continue
+                    val vMeta = vEntry.optJSONArray(0) ?: continue
+                    val fileName = vMeta.optString(2, "video.mp4").takeIf { it.isNotBlank() && it != "null" } ?: "video.mp4"
+                    val urlsArr = vMeta.optJSONArray(7)
+                    val previewOrStream = urlsArr?.optString(0, "")?.takeIf { it.startsWith("https://") }
+                    val downloadUrl = urlsArr?.optString(1, "")?.takeIf { it.startsWith("https://") }
+                    val posterFallback = vEntry.optJSONArray(8)?.optJSONArray(7)?.optString(1, "")?.takeIf { it.startsWith("https://") }
+                    val mime = vMeta.optString(11, "video/mp4").takeIf { it.isNotBlank() && it != "null" } ?: "video/mp4"
+                    val primaryUrl = downloadUrl ?: previewOrStream ?: continue
+                    if (seenUrls.add(primaryUrl)) {
+                        if (previewOrStream != null) seenUrls.add(previewOrStream)
+                        result.add(
+                            Attachment(
+                                id = "gen_vid_${vIdx}_${primaryUrl.hashCode()}",
+                                name = fileName,
+                                mimeType = mime,
+                                url = primaryUrl,
+                                downloadUrl = downloadUrl ?: primaryUrl,
+                                previewUrl = previewOrStream ?: posterFallback,
+                                isGenerated = true,
+                                isVideo = true
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 2. Structured generated images: cand[12][7][0]
+            val imgGroups = cand12?.optJSONArray(7)?.optJSONArray(0)
+            if (imgGroups != null) {
+                for (i in 0 until imgGroups.length()) {
+                    val imgEntry = imgGroups.optJSONArray(i) ?: continue
+                    val imgInfo = imgEntry.optJSONArray(0)?.optJSONArray(3)
+                    val imgName = imgInfo?.optString(2, "")?.takeIf { it.isNotBlank() && it != "null" } ?: "Сгенерированное изображение"
+                    val imgUrl = imgInfo?.optString(3, "")?.takeIf { it.startsWith("https://") }
+                    val dlUrl = imgEntry.optJSONArray(3)?.optJSONArray(22)?.optJSONArray(7)?.optString(1, "")?.takeIf { it.startsWith("https://") }
+                    if (imgUrl != null && seenUrls.add(imgUrl)) {
+                        result.add(
+                            Attachment(
+                                id = "gen_img_${i}_${imgUrl.hashCode()}",
+                                name = imgName,
+                                mimeType = "image/jpeg",
+                                url = imgUrl,
+                                downloadUrl = dlUrl ?: imgUrl,
+                                previewUrl = imgUrl,
+                                isGenerated = true,
+                                isVideo = false
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 3. Recursive fallback for Imagen URLs (gg-dl / gg / work.fife) if not already captured
+            if (result.isEmpty()) {
+                fun inspectForImages(obj: Any?) {
+                    when (obj) {
+                        is JSONArray -> {
+                            for (idx in 0 until obj.length()) {
+                                inspectForImages(obj.opt(idx))
+                            }
+                        }
+                        is JSONObject -> {
+                            val keys = obj.keys()
+                            while (keys.hasNext()) {
+                                inspectForImages(obj.opt(keys.next()))
+                            }
+                        }
+                        is String -> {
+                            if (obj.startsWith("https://lh3.googleusercontent.com/gg-dl/") ||
+                                obj.startsWith("https://lh3.googleusercontent.com/gg/") ||
+                                obj.contains("work.fife.usercontent.google.com")
+                            ) {
+                                if (seenUrls.add(obj)) {
+                                    result.add(
+                                        Attachment(
+                                            id = "gen_img_${result.size}_${obj.hashCode()}",
+                                            name = "Сгенерированное изображение",
+                                            mimeType = "image/jpeg",
+                                            url = obj,
+                                            downloadUrl = obj,
+                                            previewUrl = obj,
+                                            isGenerated = true,
+                                            isVideo = false
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                inspectForImages(cand)
+            }
+            return result
         }
 
         private val TOOL_CODE_BLOCK_REGEX = Regex(
