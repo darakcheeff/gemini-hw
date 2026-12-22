@@ -199,6 +199,16 @@ TL;DR: Примерно 6 750 шагов."""
         assertEquals("https://lh3.googleusercontent.com/gg/poster", media[0].previewUrl)
         assertEquals("https://contribution.usercontent.google.com/download?c=vid123", media[0].downloadUrl)
     }
+
+    @Test
+    fun testExtractCanvasDocumentSupportsMarkdownSlot4AndHtmlSlot19() {
+        val mdCand = """["rc_1",["Готово"],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["doc_1",null,"Обогащенный реестр физлиц",null,"# Реестр\n| № | ФИО |\n|---|---|\n| 1 | Иванов |"]]]"""
+        val doc = GeminiWebClient.extractCanvasDocument(org.json.JSONArray(mdCand), "fallback")
+        assertNotNull(doc)
+        assertEquals("Обогащенный реестр физлиц", doc!!.title)
+        assertEquals("markdown", doc.language)
+        assertTrue(doc.content.contains("Иванов"))
+    }
 }
 
 class MockAuthRepository : AuthRepository(null) {

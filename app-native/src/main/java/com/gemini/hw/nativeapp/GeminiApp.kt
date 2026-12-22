@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import com.gemini.hw.core.auth.AuthRepository
 import com.gemini.hw.core.network.GeminiWebClient
 import com.gemini.hw.core.repository.GemsAndSparkRepository
+import com.gemini.hw.core.repository.SavedPromptsRepository
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -23,6 +24,9 @@ class GeminiApp : Application(), ImageLoaderFactory {
     lateinit var gemsAndSparkRepository: GemsAndSparkRepository
         private set
 
+    lateinit var savedPromptsRepository: SavedPromptsRepository
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -30,6 +34,7 @@ class GeminiApp : Application(), ImageLoaderFactory {
         geminiWebClient = GeminiWebClient(authRepository)
         geminiWebClient.webViewTokenRefresher = { refreshSessionViaHiddenWebView() }
         gemsAndSparkRepository = GemsAndSparkRepository()
+        savedPromptsRepository = SavedPromptsRepository(this)
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")

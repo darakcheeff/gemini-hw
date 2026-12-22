@@ -114,6 +114,7 @@ fun MainScreen(
     val sparkTasks by viewModel.sparkTasks.collectAsState()
     val scheduledItems by viewModel.scheduledItems.collectAsState()
     val currentNotebook by viewModel.currentNotebook.collectAsState()
+    val savedPrompts by viewModel.savedPrompts.collectAsState()
 
     var showGemsDialog by remember { mutableStateOf(false) }
     var showNotebooksDialog by remember { mutableStateOf(false) }
@@ -121,9 +122,11 @@ fun MainScreen(
     var showSparkDialog by remember { mutableStateOf(false) }
     var showScheduledDialog by remember { mutableStateOf(false) }
     var showAddSourceDialog by remember { mutableStateOf(false) }
+    var showSavedPromptsDialog by remember { mutableStateOf(false) }
     var notebooksExpanded by remember { mutableStateOf(false) }
     var drawerFilter by remember { mutableStateOf("all") }
     var taskBrowserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var expandedThoughtsIds by remember(currentConvoId) { mutableStateOf(emptySet<String>()) }
 
     taskBrowserTarget?.let { (url, title) ->
         TaskBrowserDialog(
@@ -692,6 +695,15 @@ fun MainScreen(
                 }
 
                 HorizontalDivider()
+                NavigationDrawerItem(
+                    label = { Text(if (savedPrompts.isNotEmpty()) "Мои промпты (${savedPrompts.size})" else "Мои промпты") },
+                    icon = { Icon(Icons.Default.Star, contentDescription = null) },
+                    selected = false,
+                    onClick = {
+                        coroutineScope.launch { drawerState.close() }
+                        showSavedPromptsDialog = true
+                    }
+                )
                 if (isLoggedIn) {
                     NavigationDrawerItem(
                         label = { Text("Выйти из аккаунта") },
@@ -883,12 +895,15 @@ fun MainScreen(
                     ) {
 
 
-                // Messages list (ALWAYS accessible)
-                LazyColumn(
-                    state = listState,
+                // Messages list (ALWAYS accessible) with floating collapse-thoughts button overlay
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     if (messages.isEmpty()) {
                         item {
@@ -1016,14 +1031,69 @@ fun MainScreen(
                             }
                         }
                         items(messages, key = { it.id }) { msg ->
+                            val isPromptSaved = msg.role == MessageRole.USER && savedPrompts.any { it.text.trim() == msg.text.trim() }
                             MessageBubble(
                                 message = msg,
                                 onEdit = { newText -> viewModel.editMessage(msg.id, newText) },
                                 onBranch = { viewModel.createBranchInNewChat(msg) },
                                 onOpenCanvas = { doc -> viewModel.openCanvas(doc) },
                                 speakingMessageId = speakingMsgId,
-                                onToggleTts = { m -> ttsManager.speak(m.id, m.text) }
+                                onToggleTts = { m -> ttsManager.speak(m.id, m.text) },
+                                thoughtsExpanded = msg.id in expandedThoughtsIds,
+                                onToggleThoughts = {
+                                    expandedThoughtsIds = if (msg.id in expandedThoughtsIds) {
+                                        expandedThoughtsIds - msg.id
+                                    } else {
+                                        expandedThoughtsIds + msg.id
+                                    }
+                                },
+                                isPromptSaved = isPromptSaved,
+                                onToggleSavePrompt = if (msg.role == MessageRole.USER) {
+                                    {
+                                        val added = viewModel.toggleSavedPrompt(msg.text)
+                                        Toast.makeText(
+                                            context,
+                                            if (added) "Сохранено в «Мои промпты»" else "Удалено из «Мои промпты»",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                } else null
                             )
+                        }
+                    }
+                }
+
+                    // Floating round button on top of the screen to collapse expanded thoughts from anywhere
+                    if (expandedThoughtsIds.isNotEmpty()) {
+                        Surface(
+                            onClick = { expandedThoughtsIds = emptySet() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f),
+                            shadowElevation = 6.dp,
+                            tonalElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = 14.dp)
+                                .size(52.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Свернуть рассуждения",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    text = "Свернуть",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -1287,6 +1357,14 @@ fun MainScreen(
                             requestScreenshotWithPermission()
                         }
                     )
+                    ListItem(
+                        headlineContent = { Text("Мои промпты") },
+                        leadingContent = { Icon(Icons.Default.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        modifier = Modifier.clickable {
+                            showAttachmentMenu = false
+                            showSavedPromptsDialog = true
+                        }
+                    )
                 }
             },
             confirmButton = {},
@@ -1295,6 +1373,19 @@ fun MainScreen(
                     Text("Отмена")
                 }
             }
+        )
+    }
+
+    if (showSavedPromptsDialog) {
+        SavedPromptsDialog(
+            prompts = savedPrompts,
+            onSelectPrompt = { selectedText ->
+                inputText = if (inputText.isBlank()) selectedText else "$inputText\n$selectedText"
+            },
+            onAddPrompt = { text -> viewModel.addSavedPrompt(text) },
+            onDeletePrompt = { id -> viewModel.deleteSavedPrompt(id) },
+            onMovePrompt = { from, to -> viewModel.moveSavedPrompt(from, to) },
+            onDismiss = { showSavedPromptsDialog = false }
         )
     }
 

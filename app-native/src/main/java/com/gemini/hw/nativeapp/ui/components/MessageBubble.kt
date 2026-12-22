@@ -38,13 +38,18 @@ fun MessageBubble(
     onBranch: () -> Unit,
     onOpenCanvas: (CanvasDocument) -> Unit,
     speakingMessageId: String? = null,
-    onToggleTts: ((ChatMessage) -> Unit)? = null
+    onToggleTts: ((ChatMessage) -> Unit)? = null,
+    thoughtsExpanded: Boolean = false,
+    onToggleThoughts: (() -> Unit)? = null,
+    isPromptSaved: Boolean = false,
+    onToggleSavePrompt: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isEditing by remember { mutableStateOf(false) }
     var editText by remember(message.text) { mutableStateOf(message.text) }
-    var showThoughts by remember(message.id) { mutableStateOf(false) }
+    var localShowThoughts by remember(message.id) { mutableStateOf(false) }
+    val showThoughts = if (onToggleThoughts != null) thoughtsExpanded else localShowThoughts
     var activeVideoFile by remember { mutableStateOf<Pair<File, Attachment>?>(null) }
     var loadingVideoId by remember { mutableStateOf<String?>(null) }
     var activeImageAtt by remember { mutableStateOf<Attachment?>(null) }
@@ -113,31 +118,6 @@ fun MessageBubble(
                         }
                     }
                 } else {
-                    // Expanded Thoughts block (only shown when user taps the brain icon below the message)
-                    if (!isUser && !message.thoughts.isNullOrBlank() && showThoughts) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Text(
-                                    text = "Ход рассуждений",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = message.thoughts ?: "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
                     // Rich formatted markdown text
                     if (message.text.isNotBlank()) {
                         MarkdownText(
@@ -389,6 +369,19 @@ fun MessageBubble(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (onToggleSavePrompt != null && message.text.isNotBlank()) {
+                        IconButton(
+                            onClick = onToggleSavePrompt,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                if (isPromptSaved) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = if (isPromptSaved) "Убрать из избранных промптов" else "Сохранить в мои промпты",
+                                modifier = Modifier.size(16.dp),
+                                tint = if (isPromptSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
 
                 if (!isUser && onToggleTts != null) {
@@ -419,10 +412,13 @@ fun MessageBubble(
                     )
                 }
 
-                // Compact Brain icon to toggle Thoughts (replaces large top banner)
+                // Compact Brain icon to toggle Thoughts (expands BELOW toolbar so chat position never jumps)
                 if (!isUser && !message.thoughts.isNullOrBlank()) {
                     IconButton(
-                        onClick = { showThoughts = !showThoughts },
+                        onClick = {
+                            if (onToggleThoughts != null) onToggleThoughts()
+                            else localShowThoughts = !localShowThoughts
+                        },
                         modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
@@ -432,6 +428,51 @@ fun MessageBubble(
                             tint = if (showThoughts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
+
+        // Expanded Thoughts block BELOW the action toolbar so the message above never shifts position
+        if (!isUser && !isEditing && !message.thoughts.isNullOrBlank() && showThoughts) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Ход рассуждений",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        IconButton(
+                            onClick = {
+                                if (onToggleThoughts != null) onToggleThoughts()
+                                else localShowThoughts = false
+                            },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.ExpandLess,
+                                contentDescription = "Свернуть рассуждения",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = message.thoughts ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

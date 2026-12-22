@@ -437,7 +437,8 @@ class GeminiWebClient(
                             if (candidates != null && candidates.length() > 0) {
                                 val firstCandidate = candidates.optJSONArray(0)
                                 val textParts = firstCandidate?.optJSONArray(1)
-                                var replyChunk = sanitizeModelText(textParts?.optString(0, "") ?: "")
+                                val rawModelText = textParts?.optString(0, "") ?: ""
+                                var replyChunk = sanitizeModelText(rawModelText)
 
                                 val rawThoughts = firstCandidate?.optJSONArray(37)?.optJSONArray(0)?.optString(0, "")
                                     ?.ifBlank { null }
@@ -445,42 +446,12 @@ class GeminiWebClient(
                                 val (cleanReply, extractedThoughts) = extractToolCodeBlocks(replyChunk, rawThoughts)
                                 replyChunk = cleanReply
 
-                                val generatedAttachments = extractCandidateMedia(firstCandidate)
+                                val generatedAttachments = extractCandidateMedia(
+                                    firstCandidate,
+                                    allowRecursiveImageFallback = rawModelText.contains("image_generation_content")
+                                )
 
-                                var canvasDoc: CanvasDocument? = null
-                                val cand30 = firstCandidate?.optJSONArray(30)
-                                if (cand30 != null && cand30.length() > 0) {
-                                    val cItem = cand30.optJSONArray(0)
-                                    if (cItem != null) {
-                                        val docId = cItem.optString(0, "canvas_${System.currentTimeMillis()}")
-                                        val docTitle = cItem.optString(2, "Документ Canvas")
-                                        val docFileName = cItem.optString(9, "")
-                                        val docArr = cItem.optJSONArray(19)
-                                        var docContent = ""
-                                        if (docArr != null) {
-                                            for (idx in (docArr.length() - 1) downTo 0) {
-                                                if (!docArr.isNull(idx)) {
-                                                    val s = docArr.optString(idx, "")
-                                                    if (s.isNotBlank() && s != "null") {
-                                                        docContent = s
-                                                        break
-                                                    }
-                                                }
-                                            }
-                                        } else if (!cItem.isNull(19)) {
-                                            val s = cItem.optString(19, "")
-                                            if (s.isNotBlank() && s != "null") docContent = s
-                                        }
-                                        if (docContent.isNotBlank()) {
-                                            canvasDoc = CanvasDocument(
-                                                id = docId,
-                                                title = docTitle,
-                                                content = docContent,
-                                                language = if (docFileName.endsWith(".html") || docContent.contains("<html", ignoreCase = true)) "html" else "markdown"
-                                            )
-                                        }
-                                    }
-                                }
+                                val canvasDoc = extractCanvasDocument(firstCandidate, "canvas_${System.currentTimeMillis()}")
 
                                 if (replyChunk.isNotBlank() || canvasDoc != null) {
                                     fullTextBuilder.setLength(0)
@@ -912,48 +883,22 @@ class GeminiWebClient(
                                                     modelThoughts = firstCand.optJSONArray(37)?.optJSONArray(0)?.optString(0, "")
                                                         ?.ifBlank { null }
                                                         ?: firstCand.optJSONArray(37)?.optString(0, "")?.ifBlank { null }
-                                                    val extractedMedia = extractCandidateMedia(firstCand)
-                                                    if (extractedMedia.isNotEmpty()) {
-                                                        modelAttachments = extractedMedia
-                                                    }
-                                                    val cand30 = firstCand.optJSONArray(30)
-                                                    if (cand30 != null && cand30.length() > 0) {
-                                                        val cItem = cand30.optJSONArray(0)
-                                                        if (cItem != null) {
-                                                            val docId = cItem.optString(0, "canvas_$turnId")
-                                                            val docTitle = cItem.optString(2, "Документ Canvas")
-                                                            val docFileName = cItem.optString(9, "")
-                                                            val docArr = cItem.optJSONArray(19)
-                                        var docContent = ""
-                                        if (docArr != null) {
-                                            for (idx in (docArr.length() - 1) downTo 0) {
-                                                if (!docArr.isNull(idx)) {
-                                                    val s = docArr.optString(idx, "")
-                                                    if (s.isNotBlank() && s != "null") {
-                                                        docContent = s
-                                                        break
-                                                    }
-                                                }
-                                            }
-                                        } else if (!cItem.isNull(19)) {
-                                            val s = cItem.optString(19, "")
-                                            if (s.isNotBlank() && s != "null") docContent = s
-                                        }
-                                                            if (docContent.isNotBlank()) {
-                                                                canvasDoc = CanvasDocument(
-                                                                    id = docId,
-                                                                    title = docTitle,
-                                                                    content = docContent,
-                                                                    language = if (docFileName.endsWith(".html") || docContent.contains("<html", ignoreCase = true)) "html" else "markdown"
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-
                                                     val parts = firstCand.optJSONArray(1)
                                                     val m1 = parts?.optJSONArray(0)?.optString(0, "") ?: ""
                                                     val m2 = if (m1.isEmpty()) parts?.optString(0, "") ?: "" else m1
                                                     val m3 = if (m2.isEmpty()) firstCand.optString(1, "") else m2
+                                                    val extractedMedia = extractCandidateMedia(
+                                                        firstCand,
+                                                        allowRecursiveImageFallback = m3.contains("image_generation_content")
+                                                    )
+                                                    if (extractedMedia.isNotEmpty()) {
+                                                        modelAttachments = extractedMedia
+                                                    }
+                                                    val parsedCanvas = extractCanvasDocument(firstCand, "canvas_$turnId")
+                                                    if (parsedCanvas != null) {
+                                                        canvasDoc = parsedCanvas
+                                                    }
+
                                                     if (m3.isNotBlank() || modelAttachments.isNotEmpty()) {
                                                         val sanitized = sanitizeModelText(m3)
                                                         val (cleanModelText, combinedThoughts) = extractToolCodeBlocks(sanitized, modelThoughts)
@@ -1838,6 +1783,56 @@ class GeminiWebClient(
         const val STREAM_GENERATE_URL = "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
         const val DEFAULT_BUILD_LABEL = "boq_gemini-web-uiserver_20261025.09_p0"
 
+        /**
+         * Extracts a Canvas document (HTML or Markdown/table) from candidate[30][0].
+         * Supports both HTML documents (cItem[19]) and text/markdown documents (cItem[4]/[11]/[15]/[20]).
+         */
+        internal fun extractCanvasDocument(cand: JSONArray?, fallbackId: String): CanvasDocument? {
+            val cand30 = cand?.optJSONArray(30) ?: return null
+            if (cand30.length() == 0) return null
+            val cItem = cand30.optJSONArray(0) ?: return null
+            val docId = cItem.optString(0, fallbackId).takeIf { it.isNotBlank() && it != "null" } ?: fallbackId
+            val docTitle = cItem.optString(2, "Документ Canvas").takeIf { it.isNotBlank() && it != "null" } ?: "Документ Canvas"
+            val docFileName = cItem.optString(9, "").takeIf { it != "null" } ?: ""
+
+            fun extractTextFromSlot(slotIdx: Int): String {
+                if (slotIdx >= cItem.length() || cItem.isNull(slotIdx)) return ""
+                val arr = cItem.optJSONArray(slotIdx)
+                if (arr != null) {
+                    for (i in (arr.length() - 1) downTo 0) {
+                        if (!arr.isNull(i)) {
+                            val s = arr.optString(i, "")
+                            if (s.isNotBlank() && s != "null" && !s.startsWith("[")) return s
+                        }
+                    }
+                    return ""
+                }
+                val s = cItem.optString(slotIdx, "")
+                return if (s.isNotBlank() && s != "null" && !s.startsWith("[")) s else ""
+            }
+
+            var docContent = extractTextFromSlot(19)
+            if (docContent.isBlank()) {
+                for (slot in listOf(4, 11, 15, 20, 3)) {
+                    val candidate = extractTextFromSlot(slot)
+                    if (candidate.length > docContent.length) {
+                        docContent = candidate
+                    }
+                }
+            }
+            if (docContent.isBlank()) return null
+
+            val isHtml = docFileName.endsWith(".html", ignoreCase = true) ||
+                docContent.contains("<html", ignoreCase = true) ||
+                docContent.contains("<!doctype html", ignoreCase = true)
+            return CanvasDocument(
+                id = docId,
+                title = docTitle,
+                content = docContent,
+                language = if (isHtml) "html" else "markdown"
+            )
+        }
+
         internal fun sanitizeModelText(raw: String): String {
             return raw
                 .replace(Regex("""https?://googleusercontent\.com/immersive_entry_chip/\d+"""), "")
@@ -1866,11 +1861,14 @@ class GeminiWebClient(
                         if (seenUrls.add(url)) {
                             val lower = name.lowercase()
                             val mime = when {
+                                lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
                                 lower.endsWith(".png") -> "image/png"
                                 lower.endsWith(".webp") -> "image/webp"
-                                lower.endsWith(".mp4") -> "video/mp4"
+                                lower.endsWith(".gif") -> "image/gif"
+                                lower.endsWith(".heic") || lower.endsWith(".heif") || lower.endsWith(".bmp") -> "image/jpeg"
+                                lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") -> "video/mp4"
                                 lower.endsWith(".pdf") -> "application/pdf"
-                                else -> "image/jpeg"
+                                else -> "application/octet-stream"
                             }
                             result.add(
                                 Attachment(
@@ -1895,7 +1893,10 @@ class GeminiWebClient(
          * Extracts generated videos (Veo: cand[12][0]["60"]) and generated images (Imagen: cand[12][7] + recursive gg/gg-dl fallback)
          * from a candidate JSONArray (works for both StreamGenerate and hNvQHb without JSONArray.toString() slash escaping issues).
          */
-        internal fun extractCandidateMedia(cand: JSONArray?): List<Attachment> {
+        internal fun extractCandidateMedia(
+            cand: JSONArray?,
+            allowRecursiveImageFallback: Boolean = false
+        ): List<Attachment> {
             if (cand == null) return emptyList()
             val result = mutableListOf<Attachment>()
             val seenUrls = mutableSetOf<String>()
@@ -1962,8 +1963,9 @@ class GeminiWebClient(
                 }
             }
 
-            // 3. Recursive fallback for Imagen URLs (gg-dl / gg / work.fife) if not already captured
-            if (result.isEmpty()) {
+            // 3. Recursive fallback for Imagen URLs ONLY when the response explicitly references image_generation_content
+            // (prevents capturing internal cloud-browser step screenshots from remy_actor tasks like Pikabu)
+            if (result.isEmpty() && allowRecursiveImageFallback) {
                 fun inspectForImages(obj: Any?) {
                     when (obj) {
                         is JSONArray -> {

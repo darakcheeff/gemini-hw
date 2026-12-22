@@ -8,6 +8,8 @@ import com.gemini.hw.core.auth.AuthRepository
 import com.gemini.hw.core.model.*
 import com.gemini.hw.core.network.GeminiWebClient
 import com.gemini.hw.core.repository.GemsAndSparkRepository
+import com.gemini.hw.core.repository.SavedPrompt
+import com.gemini.hw.core.repository.SavedPromptsRepository
 import com.gemini.hw.nativeapp.GeminiApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -23,6 +25,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val client: GeminiWebClient = app.geminiWebClient
     private val audioRecorder: AudioRecorder = AudioRecorder(application)
     val gemsAndSparkRepo: GemsAndSparkRepository = app.gemsAndSparkRepository
+    val savedPromptsRepo: SavedPromptsRepository = app.savedPromptsRepository
+
+    val savedPrompts: StateFlow<List<SavedPrompt>> = savedPromptsRepo.prompts
+
+    fun addSavedPrompt(text: String) = savedPromptsRepo.addPrompt(text)
+    fun toggleSavedPrompt(text: String): Boolean = savedPromptsRepo.togglePromptByText(text)
+    fun deleteSavedPrompt(id: String) = savedPromptsRepo.removePrompt(id)
+    fun moveSavedPrompt(fromIndex: Int, toIndex: Int) = savedPromptsRepo.movePrompt(fromIndex, toIndex)
 
     val isLoggedIn: StateFlow<Boolean> = authRepository.isLoggedIn
 
