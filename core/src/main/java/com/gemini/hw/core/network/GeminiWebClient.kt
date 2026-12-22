@@ -1900,15 +1900,17 @@ class GeminiWebClient(
             val result = mutableListOf<Attachment>()
             val seenUrls = mutableSetOf<String>()
 
-            // 1. Generated videos: cand[12][0]["60"][0][0]
+            // 1. Generated videos: cand[12][0]["60"][vIdx][0][0][0]
             val cand12 = cand.optJSONArray(12)
-            val metaObj = cand12?.optJSONArray(0)?.optJSONObject(0)
-                ?: cand12?.optJSONObject(0)
+            val metaObj = cand12?.optJSONObject(0)
+                ?: cand12?.optJSONArray(0)?.optJSONObject(0)
             val videoList = metaObj?.optJSONArray("60")
             if (videoList != null) {
                 for (vIdx in 0 until videoList.length()) {
                     val vEntry = videoList.optJSONArray(vIdx)?.optJSONArray(0) ?: continue
-                    val vMeta = vEntry.optJSONArray(0) ?: continue
+                    val vMeta = vEntry.optJSONArray(0)?.optJSONArray(0)
+                        ?: vEntry.optJSONArray(0)
+                        ?: continue
                     val fileName = vMeta.optString(2, "video.mp4").takeIf { it.isNotBlank() && it != "null" } ?: "video.mp4"
                     val urlsArr = vMeta.optJSONArray(7)
                     val previewOrStream = urlsArr?.optString(0, "")?.takeIf { it.startsWith("https://") }

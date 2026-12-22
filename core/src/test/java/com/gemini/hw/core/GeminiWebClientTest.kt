@@ -187,6 +187,18 @@ TL;DR: Примерно 6 750 шагов."""
         assertTrue(convos[0].isTask)
         assertTrue(convos[0].isUnread)
     }
+
+    @Test
+    fun testExtractCandidateMediaParsesVeoVideo() {
+        val candJson = """["rc_1",["Ваше видео готово!"],null,null,null,null,null,null,null,null,null,null,[{"60":[[[[[null,null,"video.mp4",null,null,null,null,["https://lh3.googleusercontent.com/gg/poster","https://contribution.usercontent.google.com/download?c=vid123"],null,null,null,"video/mp4"]]]]]}]]"""
+        val media = GeminiWebClient.extractCandidateMedia(org.json.JSONArray(candJson))
+        assertEquals(1, media.size)
+        assertTrue(media[0].isVideo)
+        assertEquals("video.mp4", media[0].name)
+        assertEquals("video/mp4", media[0].mimeType)
+        assertEquals("https://lh3.googleusercontent.com/gg/poster", media[0].previewUrl)
+        assertEquals("https://contribution.usercontent.google.com/download?c=vid123", media[0].downloadUrl)
+    }
 }
 
 class MockAuthRepository : AuthRepository(null) {
