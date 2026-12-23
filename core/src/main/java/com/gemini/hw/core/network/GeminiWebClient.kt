@@ -372,6 +372,47 @@ class GeminiWebClient(
     }
 
     /**
+     * Exact MIME -> fileType enum mapping extracted from gemini.google.com (_.zD / _.Pld / _.Qz + Old).
+     */
+    private fun resolveFileType(mimeType: String, fileName: String): Int {
+        val m = mimeType.lowercase().trim()
+        return when {
+            m.startsWith("image/") -> 1
+            m.startsWith("video/") -> 2
+            m.startsWith("audio/") -> 4
+            m == "application/json" -> 5
+            m == "application/vnd.google-apps.spreadsheet" || m == "application/vnd.google-apps.ritz" -> 6
+            m == "application/vnd.ms-excel" || m == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> 7
+            m == "application/vnd.google-apps.document" || m == "application/vnd.google-apps.kix" -> 8
+            m == "application/gzip" || m == "application/zip" || m == "application/x-zip-compressed" -> 9
+            m == "application/msword" || m == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> 10
+            m == "application/pdf" -> 11
+            m == "application/vnd.ms-powerpoint" || m == "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> 12
+            m == "application/vnd.google-apps.presentation" || m == "application/vnd.google-apps.punch" -> 13
+            m == "application/vnd.oasis.opendocument.text" -> 14
+            m == "application/hwp" || m == "application/hwp+zip" -> 15
+            m == "application/vnd.google-apps.folder" -> 17
+            m.startsWith("text/") -> 3
+            else -> {
+                val ext = fileName.substringAfterLast('.', "").lowercase()
+                when (ext) {
+                    "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp" -> 1
+                    "mp4", "mov", "webm", "mkv", "avi" -> 2
+                    "mp3", "wav", "m4a", "ogg", "aac", "flac" -> 4
+                    "json" -> 5
+                    "xls", "xlsx" -> 7
+                    "zip", "gz" -> 9
+                    "doc", "docx" -> 10
+                    "pdf" -> 11
+                    "ppt", "pptx" -> 12
+                    "odt" -> 14
+                    else -> 3
+                }
+            }
+        }
+    }
+
+    /**
      * Send a prompt and stream the response from Google's official StreamGenerate endpoint.
      */
     fun sendMessageStream(
@@ -399,23 +440,26 @@ class GeminiWebClient(
             val refs = JSONArray()
             if (attachments.isNotEmpty()) {
                 for (att in attachments) {
-                    val kind = when {
-                        att.mimeType.startsWith("image/") -> 1
-                        att.mimeType.startsWith("audio/") -> 2
-                        att.mimeType.startsWith("video/") -> 4
-                        else -> 3
-                    }
+                    val kind = resolveFileType(att.mimeType, att.name)
                     when {
                         !att.driveId.isNullOrBlank() -> {
                             // Zero-download Google Drive reference (field 5 / index 4 in FileAttachment proto)
-                            // Matches Brave's exact payload: images use lh3.google.com/u/{u}/d/{id}=s2048?auditContext=thumbnail
+                            // Matches Brave's exact payload: images (kind==1) use lh3 thumbnail URL; docs/sheets use Drive URL
                             val uIdx = authRepository.getActiveAccountIndex()
-                            val resolvedDriveUrl = if (att.mimeType.startsWith("image/")) {
-                                "https://lh3.google.com/u/$uIdx/d/${att.driveId}=s2048?auditContext=thumbnail"
+                            val resolvedDriveUrl = if (kind == 1) {
+                                att.previewUrl?.takeIf { it.startsWith("https://") }
+                                    ?: "https://lh3.google.com/u/$uIdx/d/${att.driveId}=s2048?auditContext=thumbnail"
                             } else {
-                                att.url
-                                    ?.takeIf { it.startsWith("https://") }
-                                    ?: "https://drive.google.com/file/d/${att.driveId}/view"
+                                att.url?.takeIf { it.startsWith("https://") }
+                                    ?: when (att.mimeType) {
+                                        "application/vnd.google-apps.spreadsheet", "application/vnd.google-apps.ritz" ->
+                                            "https://docs.google.com/spreadsheets/d/${att.driveId}/edit"
+                                        "application/vnd.google-apps.document", "application/vnd.google-apps.kix" ->
+                                            "https://docs.google.com/document/d/${att.driveId}/edit"
+                                        "application/vnd.google-apps.presentation", "application/vnd.google-apps.punch" ->
+                                            "https://docs.google.com/presentation/d/${att.driveId}/edit"
+                                        else -> "https://drive.google.com/file/d/${att.driveId}/view"
+                                    }
                             }
                             val driveObj = JSONArray().apply {
                                 put(JSONArray().put(att.driveId))

@@ -135,7 +135,12 @@ fun GooglePhotosIcon(modifier: Modifier = Modifier.size(24.dp)) {
 
 private const val PICKER_HOST_URL = "https://gemini.google.com/__picker_host"
 
-private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): String {
+/**
+ * Builds the host HTML for Google Picker v2 (docs.google.com/picker/v2/home) using gapi.iframes,
+ * matching gemini.google.com's exact Dark Mode Material 3 Picker configuration for both
+ * Google Photos (real photos + albums) and Google Drive (Recent / My Drive / Shared / Starred).
+ */
+private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String {
     val isPhotos = mode == GooglePickerMode.PHOTOS
     val title = if (isPhotos) "Google Фото" else "Google Диск"
     return """
@@ -154,59 +159,27 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 12px;
     font-size: 14px; color: #b0b3b8; text-align: center; padding: 24px;
+    z-index: 10; pointer-events: none;
   }
-  .picker-dialog-bg {
-    display: none !important;
+  #picker-root {
+    position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+    background: #131314;
   }
-  .picker-api-container,
-  .picker-dialog {
-    position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
-    right: 0 !important;
-    bottom: 0 !important;
-    width: 100vw !important;
-    height: 100vh !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    border: none !important;
-    border-radius: 0 !important;
-    box-shadow: none !important;
-    max-width: none !important;
-    max-height: none !important;
-    z-index: 9999 !important;
+  #picker-root iframe {
     display: block !important;
-    visibility: visible !important;
-    opacity: 1 !important;
-  }
-  .picker-iframe-container,
-  .picker-dialog-content {
-    width: 100vw !important;
-    height: 100vh !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    display: block !important;
-    visibility: visible !important;
-  }
-  .picker-api-container iframe,
-  .picker-iframe-container iframe,
-  .picker-dialog-content iframe,
-  .picker-dialog iframe {
     width: 100vw !important;
     height: 100vh !important;
     border: none !important;
-    display: block !important;
-    visibility: visible !important;
-    opacity: 1 !important;
   }
 </style>
 </head>
 <body>
 <div id="status">Загрузка $title…</div>
+<div id="picker-root" class="picker-api-container content-library dark-mode"></div>
 <script>
   var ACCOUNT_INDEX = $accountIndex;
   var IS_PHOTOS = $isPhotos;
-  var pickerInstance = null;
+  var pickerIframe = null;
 
   function reportError(msg) {
     var el = document.getElementById('status');
@@ -214,136 +187,154 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
     try { AndroidPicker.onError(String(msg)); } catch (e) {}
   }
 
-  function forcePickerFullScreen() {
-    var vw = Math.max(window.innerWidth || 360, 320);
-    var vh = Math.max(window.innerHeight || 640, 400);
-    var frames = document.querySelectorAll('iframe.picker-dialog-frame, .picker-dialog iframe, .picker-api-container iframe');
-    for (var i = 0; i < frames.length; i++) {
-      var f = frames[i];
-      f.removeAttribute('height');
-      f.removeAttribute('width');
-      f.style.setProperty('position', 'fixed', 'important');
-      f.style.setProperty('top', '0px', 'important');
-      f.style.setProperty('left', '0px', 'important');
-      f.style.setProperty('width', vw + 'px', 'important');
-      f.style.setProperty('height', vh + 'px', 'important');
-      f.style.setProperty('min-height', vh + 'px', 'important');
-      f.style.setProperty('max-height', vh + 'px', 'important');
-      f.style.setProperty('border', 'none', 'important');
-      f.style.setProperty('display', 'block', 'important');
-      f.style.setProperty('visibility', 'visible', 'important');
-      f.style.setProperty('opacity', '1', 'important');
-      f.style.setProperty('z-index', '99999', 'important');
-      f.style.setProperty('background', '#131314', 'important');
-      var p = f.parentElement;
-      for (var d = 0; d < 3 && p && p !== document.body; d++) {
-        p.style.setProperty('position', 'fixed', 'important');
-        p.style.setProperty('top', '0px', 'important');
-        p.style.setProperty('left', '0px', 'important');
-        p.style.setProperty('width', vw + 'px', 'important');
-        p.style.setProperty('height', vh + 'px', 'important');
-        p.style.setProperty('min-height', vh + 'px', 'important');
-        p.style.setProperty('max-height', vh + 'px', 'important');
-        p.style.setProperty('margin', '0px', 'important');
-        p.style.setProperty('padding', '0px', 'important');
-        p.style.setProperty('overflow', 'hidden', 'important');
-        p.style.setProperty('display', 'block', 'important');
-        p.style.setProperty('visibility', 'visible', 'important');
-        p.style.setProperty('opacity', '1', 'important');
-        p = p.parentElement;
-      }
-    }
-    var bgs = document.querySelectorAll('.picker-dialog-bg');
-    for (var j = 0; j < bgs.length; j++) {
-      bgs[j].style.setProperty('display', 'none', 'important');
+  function buildIreq() {
+    var tsSec = Math.floor(Date.now() / 1000);
+    var ts = [tsSec, 0];
+    if (IS_PHOTOS) {
+      return [
+        "ireq",
+        [
+          null, null, [1, null, 1], null, 10, [1], null,
+          "https://docs.google.com/picker/v2/",
+          "Google Фото", "ru",
+          null, null, null, null, null, null, null, null, null,
+          ["https://gemini.google.com", ":0", 1, 2, ts, ts, ts],
+          null, null, 80, "insert-drive-image", null, null,
+          "https://gemini.google.com",
+          null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+          [1, 1]
+        ],
+        [
+          [3, null, null, null, null, [null, 1, 1, null, 1], null, "Фото",
+            null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 10],
+          [3, null, null, null, null, [null, null, 2, null, 1], null, "Альбомы",
+            null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 11]
+        ]
+      ];
+    } else {
+      return [
+        "ireq",
+        [
+          null,
+          [null, null, null, [
+            "application/vnd.google-gsuite.encrypted; content=\"application/vnd.google-gsuite.document-blob\"",
+            "application/vnd.google-gsuite.encrypted; content=\"application/vnd.google-gsuite.spreadsheet-blob\"",
+            "application/vnd.google-gsuite.encrypted; content=\"application/vnd.google-gsuite.presentation-blob\"",
+            "application/vnd.google-gsuite.encrypted; content=\"application/vnd.google-apps.document\"",
+            "application/vnd.google-gsuite.encrypted; content=\"application/vnd.google-apps.spreadsheet\"",
+            "application/vnd.google-gsuite.encrypted; content=\"application/vnd.google-apps.presentation\"",
+            "application/vnd.google-gemini.gem"
+          ]],
+          [1, 1, 1], null, 10, [1], null,
+          "https://docs.google.com/picker/v2/",
+          "Выбрать файлы", "ru",
+          null, null, null, null, null, null, null, null, null,
+          ["https://gemini.google.com", ":1", 1, 2, ts, ts, ts],
+          null, null, 80, "insert-drive-image", null, null,
+          "https://gemini.google.com",
+          null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+          [1, 1]
+        ],
+        [
+          [2, null, [null, null, [10, 2], 1, null, null, null, null, null, null, null, null, null, null, null, null, null, null, [1]], null, null, null, null, "Недавние", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 4],
+          [2, null, ["root", null, [4, 1], 1, null, null, null, null, null, null, null, null, null, null, null, null, null, null, [1]], null, null, null, null, "Мой диск", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 2],
+          [2, null, [null, null, null, null, null, null, null, null, null, null, 1, null, null, null, null, null, null, null, [1]], null, null, null, null, "Общие диски", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 8],
+          [2, null, [null, null, [7, 2], 1, 1, null, null, null, null, null, null, null, null, null, null, null, null, null, [1]], null, null, null, null, "Доступные мне", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 3],
+          [2, null, [null, null, [4, 1], 1, null, null, 1, null, null, null, null, null, null, null, null, null, null, null, [1]], null, null, null, null, "Помеченные", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 7]
+        ]
+      ];
     }
   }
 
-  function dumpDom(tag) {
+  function handleIframeCommand(msg) {
     try {
-      var iframes = document.querySelectorAll('iframe');
-      var info = [];
-      for (var i = 0; i < iframes.length; i++) {
-        var r = iframes[i].getBoundingClientRect();
-        info.push({
-          src: (iframes[i].src || '').slice(0, 220),
-          w: Math.round(r.width),
-          h: Math.round(r.height),
-          cls: iframes[i].className || '',
-          parentCls: iframes[i].parentElement ? iframes[i].parentElement.className : ''
-        });
+      var raw = msg && msg["iframe-command"];
+      if (!raw) return;
+      var cmdArr = (typeof raw === "string") ? JSON.parse(raw) : raw;
+      if (!Array.isArray(cmdArr)) return;
+      var op = cmdArr[0];
+      console.log("picker-v2 cmd=" + op);
+      if (op === 4) {
+        var el = document.getElementById("status");
+        if (el) el.style.display = "none";
+        AndroidPicker.onLoaded();
+      } else if (op === 3) {
+        AndroidPicker.onCancelled();
+      } else if (op === 1) {
+        var age = cmdArr[1];
+        if (!Array.isArray(age)) {
+          AndroidPicker.onCancelled();
+          return;
+        }
+        var status = age[0];
+        var items = age[1];
+        if (status === 2 || !Array.isArray(items) || items.length === 0) {
+          AndroidPicker.onCancelled();
+          return;
+        }
+        var item = items[0];
+        var idField = item[0];
+        var id = Array.isArray(idField) ? (idField[0] || "") : (idField || "");
+        var name = item[1] || "";
+        var mimeType = item[6] || "";
+        var url = item[7] || "";
+        var thumbUrl = item[19] || "";
+        var sizeBytes = Number(item[22] || 0) || 0;
+        var payload = {
+          id: String(id),
+          name: String(name),
+          mimeType: String(mimeType),
+          url: String(url),
+          thumbnailUrl: String(thumbUrl),
+          sizeBytes: sizeBytes
+        };
+        console.log("picker-v2 picked=" + JSON.stringify(payload));
+        AndroidPicker.onPicked(JSON.stringify(payload));
       }
-      console.log('DUMP[' + tag + '] vw=' + window.innerWidth + ' vh=' + window.innerHeight + ' iframes=' + JSON.stringify(info) + ' bodyLen=' + (document.body ? document.body.children.length : 0));
     } catch (e) {
-      console.log('DUMP_ERR: ' + e);
+      console.log("handleIframeCommand err: " + e);
     }
   }
 
-  function openPicker() {
+  function openPickerV2() {
     try {
-      console.log('openPicker start, hasGoogle=' + !!window.google + ' hasPicker=' + !!(window.google && google.picker) + ' origin=' + window.location.origin);
-      if (!window.google || !google.picker) {
-        reportError('Google Picker API не загрузился');
+      if (!window.gapi || !gapi.iframes) {
+        reportError("gapi.iframes не загрузился");
         return;
       }
-      var w = Math.max(window.innerWidth || 360, 320);
-      var h = Math.max(window.innerHeight || 640, 400);
-      var builder = new google.picker.PickerBuilder()
-        .setLocale('ru')
-        .setOrigin('https://gemini.google.com')
-        .setAuthUser(String(ACCOUNT_INDEX))
-        .setSize(w, h)
-        .setTitle('$title')
-        .setCallback(function(data) {
-          try {
-            if (!data) return;
-            var action = data[google.picker.Response.ACTION] || data.action;
-            console.log('picker callback action=' + action);
-            if (action === google.picker.Action.LOADED) {
-              var el = document.getElementById('status');
-              if (el) el.style.display = 'none';
-              forcePickerFullScreen();
-              dumpDom('LOADED');
-              AndroidPicker.onLoaded();
-            } else if (action === google.picker.Action.PICKED) {
-              var docs = data[google.picker.Response.DOCUMENTS] || data.docs || [];
-              if (docs.length > 0) {
-                var d = docs[0];
-                var payload = {
-                  id: d[google.picker.Document.ID] || d.id || '',
-                  name: d[google.picker.Document.NAME] || d.name || '',
-                  mimeType: d[google.picker.Document.MIME_TYPE] || d.mimeType || '',
-                  url: d[google.picker.Document.URL] || d.url || '',
-                  iconUrl: d[google.picker.Document.ICON_URL] || d.iconUrl || '',
-                  sizeBytes: d[google.picker.Document.SIZE_BYTES] || d.sizeBytes || 0
-                };
-                AndroidPicker.onPicked(JSON.stringify(payload));
-              }
-            } else if (action === google.picker.Action.CANCEL) {
-              AndroidPicker.onCancelled();
-            }
-          } catch (cbErr) {
-            reportError(cbErr.message || cbErr);
+      var container = document.getElementById("picker-root");
+      var ireq = buildIreq();
+      var filter = gapi.iframes.makeWhiteListIframesFilter(["https://docs.google.com"]);
+      var handlers = {};
+      handlers["host-message-handler"] = handleIframeCommand;
+
+      pickerIframe = gapi.iframes.getContext().openChild({
+        url: "https://docs.google.com/picker/v2/home",
+        where: container,
+        queryParams: {
+          req: JSON.stringify(ireq),
+          hl: "ru",
+          authuser: String(ACCOUNT_INDEX),
+          parent: "https://gemini.google.com"
+        },
+        messageHandlers: handlers,
+        messageHandlersFilter: filter,
+        attributes: {
+          style: {
+            display: "block",
+            width: "100%",
+            height: "100%",
+            border: "none"
           }
-        });
-
-      if (IS_PHOTOS) {
-        builder.addView(new google.picker.View(google.picker.ViewId.PHOTOS));
-        builder.addView(new google.picker.View(google.picker.ViewId.PHOTO_ALBUMS));
-      } else {
-        var docsView = new google.picker.DocsView(google.picker.ViewId.DOCS)
-          .setIncludeFolders(true)
-          .setSelectFolderEnabled(false);
-        builder.addView(docsView);
-        builder.addView(new google.picker.View(google.picker.ViewId.RECENTLY_PICKED));
-      }
-
-      pickerInstance = builder.build();
-      pickerInstance.setVisible(true);
-      forcePickerFullScreen();
-      console.log('pickerInstance.setVisible(true) called');
-      setTimeout(function() { forcePickerFullScreen(); dumpDom('AFTER_1S'); }, 1000);
-      setTimeout(function() { forcePickerFullScreen(); dumpDom('AFTER_3S'); }, 3000);
+        }
+      });
+      console.log("picker-v2 openChild called");
+      // Hide status fallback after 4s in case LOADED event fired before handler attached
+      setTimeout(function() {
+        var el = document.getElementById("status");
+        if (el) el.style.display = "none";
+        AndroidPicker.onLoaded();
+      }, 4000);
     } catch (e) {
       reportError(e.message || e);
     }
@@ -351,12 +342,12 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
 
   function onApiLoad() {
     try {
-      console.log('api.js loaded, hasGapi=' + !!window.gapi);
-      gapi.load('picker', {
-        callback: openPicker,
-        onerror: function() { reportError('Не удалось загрузить модуль picker'); },
+      console.log("api.js loaded, loading gapi.iframes...");
+      gapi.load("gapi.iframes", {
+        callback: openPickerV2,
+        onerror: function() { reportError("Не удалось загрузить gapi.iframes"); },
         timeout: 15000,
-        ontimeout: function() { reportError('Таймаут загрузки Google Picker'); }
+        ontimeout: function() { reportError("Таймаут загрузки Google Picker v2"); }
       });
     } catch (e) {
       reportError(e.message || e);
@@ -370,10 +361,10 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
 }
 
 /**
- * Full-screen official Google Picker dialog for Google Drive and Google Photos,
- * hosted on an intercepted https://gemini.google.com/__picker_host origin so
- * Google Picker v2 uses the app's active Google session cookies and returns
- * native Drive cosmoId / Photos mediaKey without downloading file bytes.
+ * Full-screen official Google Picker v2 (Material 3 Dark Mode) dialog for Google Drive and Google Photos,
+ * hosted on an intercepted https://gemini.google.com/__picker_host origin via gapi.iframes.
+ * Uses the active Google session cookies (/u/$accountIndex/) and returns native Drive driveId /
+ * Photos mediaKey + lh3 thumbnailUrl without downloading file bytes.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -387,7 +378,7 @@ fun GoogleDrivePickerDialog(
     var isLoading by remember { mutableStateOf(true) }
     var errorText by remember { mutableStateOf<String?>(null) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val pickerHtml = remember(mode, accountIndex) { buildOfficialPickerHtml(mode, accountIndex) }
+    val pickerHtml = remember(mode, accountIndex) { buildPickerV2Html(mode, accountIndex) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -445,7 +436,7 @@ fun GoogleDrivePickerDialog(
                             addJavascriptInterface(object {
                                 @JavascriptInterface
                                 fun onLoaded() {
-                                    Log.d("GooglePickerWV", "AndroidPicker.onLoaded()")
+                                    Log.d("GooglePickerWV", "PickerV2 onLoaded()")
                                     mainHandler.post {
                                         isLoading = false
                                         errorText = null
@@ -463,7 +454,7 @@ fun GoogleDrivePickerDialog(
                                             val mime = obj.optString("mimeType", "")
                                                 .ifBlank { if (mode == GooglePickerMode.PHOTOS) "image/jpeg" else "application/octet-stream" }
                                             val url = obj.optString("url", "")
-                                            val iconUrl = obj.optString("iconUrl", "").takeIf { it.startsWith("https://") }
+                                            val thumbUrl = obj.optString("thumbnailUrl", "").takeIf { it.startsWith("https://") }
                                             val sizeBytes = obj.optLong("sizeBytes", 0L)
                                             if (id.isNotBlank()) {
                                                 onFilePicked(
@@ -474,7 +465,7 @@ fun GoogleDrivePickerDialog(
                                                         url = url.ifBlank {
                                                             if (mode == GooglePickerMode.DRIVE) "https://drive.google.com/file/d/$id/view" else ""
                                                         },
-                                                        directImageUrl = if (mode == GooglePickerMode.PHOTOS) (url.takeIf { it.startsWith("https://") } ?: iconUrl) else iconUrl,
+                                                        directImageUrl = thumbUrl ?: url.takeIf { mode == GooglePickerMode.PHOTOS && it.startsWith("https://") },
                                                         source = mode,
                                                         sizeBytes = sizeBytes
                                                     )
