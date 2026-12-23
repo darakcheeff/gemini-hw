@@ -214,6 +214,51 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
     try { AndroidPicker.onError(String(msg)); } catch (e) {}
   }
 
+  function forcePickerFullScreen() {
+    var vw = Math.max(window.innerWidth || 360, 320);
+    var vh = Math.max(window.innerHeight || 640, 400);
+    var frames = document.querySelectorAll('iframe.picker-dialog-frame, .picker-dialog iframe, .picker-api-container iframe');
+    for (var i = 0; i < frames.length; i++) {
+      var f = frames[i];
+      f.removeAttribute('height');
+      f.removeAttribute('width');
+      f.style.setProperty('position', 'fixed', 'important');
+      f.style.setProperty('top', '0px', 'important');
+      f.style.setProperty('left', '0px', 'important');
+      f.style.setProperty('width', vw + 'px', 'important');
+      f.style.setProperty('height', vh + 'px', 'important');
+      f.style.setProperty('min-height', vh + 'px', 'important');
+      f.style.setProperty('max-height', vh + 'px', 'important');
+      f.style.setProperty('border', 'none', 'important');
+      f.style.setProperty('display', 'block', 'important');
+      f.style.setProperty('visibility', 'visible', 'important');
+      f.style.setProperty('opacity', '1', 'important');
+      f.style.setProperty('z-index', '99999', 'important');
+      f.style.setProperty('background', '#131314', 'important');
+      var p = f.parentElement;
+      for (var d = 0; d < 3 && p && p !== document.body; d++) {
+        p.style.setProperty('position', 'fixed', 'important');
+        p.style.setProperty('top', '0px', 'important');
+        p.style.setProperty('left', '0px', 'important');
+        p.style.setProperty('width', vw + 'px', 'important');
+        p.style.setProperty('height', vh + 'px', 'important');
+        p.style.setProperty('min-height', vh + 'px', 'important');
+        p.style.setProperty('max-height', vh + 'px', 'important');
+        p.style.setProperty('margin', '0px', 'important');
+        p.style.setProperty('padding', '0px', 'important');
+        p.style.setProperty('overflow', 'hidden', 'important');
+        p.style.setProperty('display', 'block', 'important');
+        p.style.setProperty('visibility', 'visible', 'important');
+        p.style.setProperty('opacity', '1', 'important');
+        p = p.parentElement;
+      }
+    }
+    var bgs = document.querySelectorAll('.picker-dialog-bg');
+    for (var j = 0; j < bgs.length; j++) {
+      bgs[j].style.setProperty('display', 'none', 'important');
+    }
+  }
+
   function dumpDom(tag) {
     try {
       var iframes = document.querySelectorAll('iframe');
@@ -257,6 +302,7 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
             if (action === google.picker.Action.LOADED) {
               var el = document.getElementById('status');
               if (el) el.style.display = 'none';
+              forcePickerFullScreen();
               dumpDom('LOADED');
               AndroidPicker.onLoaded();
             } else if (action === google.picker.Action.PICKED) {
@@ -294,9 +340,10 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
 
       pickerInstance = builder.build();
       pickerInstance.setVisible(true);
+      forcePickerFullScreen();
       console.log('pickerInstance.setVisible(true) called');
-      setTimeout(function() { dumpDom('AFTER_1S'); }, 1000);
-      setTimeout(function() { dumpDom('AFTER_3S'); }, 3000);
+      setTimeout(function() { forcePickerFullScreen(); dumpDom('AFTER_1S'); }, 1000);
+      setTimeout(function() { forcePickerFullScreen(); dumpDom('AFTER_3S'); }, 3000);
     } catch (e) {
       reportError(e.message || e);
     }
