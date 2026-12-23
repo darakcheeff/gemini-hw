@@ -172,6 +172,13 @@ fun MainScreen(
     }
 
     val voiceInputManager = remember { com.gemini.hw.nativeapp.audio.VoiceInputManager(context) }
+    val voiceMode by viewModel.voiceMode.collectAsState()
+    val vadPauseMs by viewModel.vadPauseMs.collectAsState()
+    var showVoiceSettingsDialog by remember { mutableStateOf(false) }
+    val dictationCapture = remember { com.gemini.hw.nativeapp.audio.HybridVoiceCaptureManager(context) }
+    val dictationS3 = remember { viewModel.createS3StreamingClient() }
+    var dictationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var dictationBaseText by remember { mutableStateOf("") }
     var isVoiceListening by remember { mutableStateOf(false) }
     var showLiveDialog by remember { mutableStateOf(false) }
     val isTranscribing by viewModel.isTranscribing.collectAsState()
@@ -181,6 +188,9 @@ fun MainScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            dictationJob?.cancel()
+            dictationS3.stopSession(sendEnd = false)
+            dictationCapture.stopCapture()
             voiceInputManager.cancelRecording()
             ttsManager.destroy()
         }
@@ -704,6 +714,27 @@ fun MainScreen(
                         showSavedPromptsDialog = true
                     }
                 )
+                NavigationDrawerItem(
+                    label = {
+                        Column {
+                            Text("Настройки голоса")
+                            Text(
+                                text = if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING)
+                                    "Потоковый S3 (как в браузере)"
+                                else
+                                    "Локальный VAD (${vadPauseMs} мс)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    icon = { Icon(Icons.Default.SettingsVoice, contentDescription = null) },
+                    selected = false,
+                    onClick = {
+                        coroutineScope.launch { drawerState.close() }
+                        showVoiceSettingsDialog = true
+                    }
+                )
                 if (isLoggedIn) {
                     NavigationDrawerItem(
                         label = { Text("Выйти из аккаунта") },
@@ -1162,18 +1193,19 @@ fun MainScreen(
                                     showAttachmentMenu = true
                                 },
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                             ) {
                                 Icon(
                                     Icons.Default.Add,
                                     contentDescription = "Прикрепить файл",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
 
                             OutlinedTextField(
                                 value = inputText,
@@ -1199,33 +1231,78 @@ fun MainScreen(
                                 )
                             )
 
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
 
                             IconButton(
                                 onClick = {
                                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                         if (isVoiceListening) {
                                             isVoiceListening = false
-                                            val audioFile = voiceInputManager.stopRecording()
-                                            if (audioFile != null) {
-                                                viewModel.transcribeVoiceAudio(
-                                                    file = audioFile,
-                                                    onResult = { recognized ->
-                                                        if (recognized.isNotBlank()) {
-                                                            inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
+                                            if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
+                                                dictationS3.finishAudioInput()
+                                                dictationJob?.cancel()
+                                                dictationCapture.stopCapture()
+                                            } else {
+                                                val audioFile = voiceInputManager.stopRecording()
+                                                if (audioFile != null) {
+                                                    viewModel.transcribeVoiceAudio(
+                                                        file = audioFile,
+                                                        onResult = { recognized ->
+                                                            if (recognized.isNotBlank()) {
+                                                                inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
+                                                            }
+                                                        },
+                                                        onError = { err ->
+                                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                                         }
+                                                    )
+                                                }
+                                            }
+                                        } else if (!isTranscribing) {
+                                            if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                                dictationBaseText = inputText.trim()
+                                                val s3Ok = dictationS3.startSession(
+                                                    language = "ru",
+                                                    onPartialResult = { partial ->
+                                                        inputText = if (dictationBaseText.isBlank()) partial else "$dictationBaseText $partial"
+                                                    },
+                                                    onFinalResult = { finalText ->
+                                                        inputText = if (dictationBaseText.isBlank()) finalText else "$dictationBaseText $finalText"
+                                                        isVoiceListening = false
+                                                        dictationJob?.cancel()
+                                                        dictationCapture.stopCapture()
+                                                    },
+                                                    onEndOfSpeech = {
+                                                        dictationS3.finishAudioInput()
                                                     },
                                                     onError = { err ->
+                                                        isVoiceListening = false
+                                                        dictationJob?.cancel()
+                                                        dictationCapture.stopCapture()
                                                         Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                                     }
                                                 )
-                                            }
-                                        } else if (!isTranscribing) {
-                                            val started = voiceInputManager.startRecording { err ->
-                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                            }
-                                            if (started) {
-                                                isVoiceListening = true
+                                                if (s3Ok && dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
+                                                    isVoiceListening = true
+                                                    dictationJob = coroutineScope.launch {
+                                                        dictationCapture.audioChunkFlow.collect { pcm ->
+                                                            dictationS3.sendPcmChunk(pcm)
+                                                        }
+                                                    }
+                                                } else {
+                                                    dictationS3.stopSession(sendEnd = false)
+                                                    val started = voiceInputManager.startRecording { err ->
+                                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    if (started) isVoiceListening = true
+                                                }
+                                            } else {
+                                                val started = voiceInputManager.startRecording { err ->
+                                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                }
+                                                if (started) {
+                                                    isVoiceListening = true
+                                                }
                                             }
                                         }
                                     } else {
@@ -1233,7 +1310,7 @@ fun MainScreen(
                                     }
                                 },
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (isVoiceListening) MaterialTheme.colorScheme.error
@@ -1243,9 +1320,12 @@ fun MainScreen(
                                 Icon(
                                     if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
                                     contentDescription = "Голосовой ввод",
-                                    tint = if (isVoiceListening) Color.White else MaterialTheme.colorScheme.onSurface
+                                    tint = if (isVoiceListening) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
+
+                            Spacer(modifier = Modifier.width(4.dp))
 
                             IconButton(
                                 onClick = {
@@ -1256,18 +1336,19 @@ fun MainScreen(
                                     }
                                 },
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                             ) {
                                 Icon(
                                     Icons.Default.GraphicEq,
                                     contentDescription = "Gemini Live",
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
 
                             val canSend = inputText.isNotBlank() || pendingAttachments.isNotEmpty()
                             IconButton(
@@ -1284,7 +1365,7 @@ fun MainScreen(
                                 },
                                 enabled = isLoading || canSend,
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (isLoading || canSend) MaterialTheme.colorScheme.primary
@@ -1294,7 +1375,8 @@ fun MainScreen(
                                 Icon(
                                     imageVector = if (isLoading) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
                                     contentDescription = if (isLoading) "Остановить генерацию" else "Отправить",
-                                    tint = if (isLoading || canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (isLoading || canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -1412,6 +1494,64 @@ fun MainScreen(
             viewModel = viewModel,
             ttsManager = ttsManager,
             voiceInputManager = voiceInputManager
+        )
+    }
+
+    if (showVoiceSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showVoiceSettingsDialog = false },
+            title = { Text("Настройки голосового ввода") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.entries.forEach { mode ->
+                        val selected = voiceMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.setVoiceMode(mode) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { viewModel.setVoiceMode(mode) }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(mode.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        "Пауза для авто-отправки (Локальный VAD): $vadPauseMs мс",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(600, 900, 1300).forEach { ms ->
+                            FilterChip(
+                                selected = vadPauseMs == ms,
+                                onClick = { viewModel.setVadPauseMs(ms) },
+                                label = { Text("${ms} мс") }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVoiceSettingsDialog = false }) {
+                    Text("Готово")
+                }
+            }
         )
     }
 

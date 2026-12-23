@@ -35,6 +35,34 @@ class GeminiWebClient(
         internal set
     var cachedPctx: String? = null
         internal set
+    var cachedSpeechApiKey: String? = null
+        internal set
+
+    fun getHttpClient(): OkHttpClient = client
+
+    /**
+     * Returns (cookieHeader, authorizationHeader, apiKey) for Google S3 Speech WebChannel.
+     */
+    fun getS3SpeechAuth(): Triple<String, String, String>? {
+        authRepository.syncFromSystemCookieManager()
+        val cookie = authRepository.getCookieString()
+        if (cookie.isBlank()) return null
+        val sapisid = cookie.split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("SAPISID=") || it.startsWith("__Secure-3PAPISID=") }
+            ?.substringAfter("=")
+            ?.trim()
+            .orEmpty()
+        if (sapisid.isBlank()) return null
+        val ts = System.currentTimeMillis() / 1000L
+        val origin = "https://gemini.google.com"
+        val sha1 = MessageDigest.getInstance("SHA-1")
+            .digest("$ts $sapisid $origin".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val authHeader = "SAPISIDHASH ${ts}_${sha1}"
+        val apiKey = cachedSpeechApiKey?.takeIf { it.isNotBlank() } ?: DEFAULT_SPEECH_API_KEY
+        return Triple(cookie, authHeader, apiKey)
+    }
 
     var webViewTokenRefresher: (suspend () -> Boolean)? = null
 
@@ -128,6 +156,12 @@ class GeminiWebClient(
         val cfbMatcher = PATTERN_CFB2H.matcher(html)
         if (cfbMatcher.find()) {
             cachedBuildLabel = cfbMatcher.group(1)
+        }
+
+        val speechKeyMatcher = PATTERN_SPEECH_API_KEY.matcher(html)
+        if (speechKeyMatcher.find()) {
+            cachedSpeechApiKey = speechKeyMatcher.group(1)
+        }
         } else {
             val boqMatcher = PATTERN_BOQ_BL.matcher(html)
             if (boqMatcher.find()) {
@@ -837,16 +871,18 @@ class GeminiWebClient(
                                             }
                                         }
 
-                                        // User text
+                                        // User text (only turn[2]; never fall back to turn[1] which holds conversationId c_...)
                                         var userText = ""
-                                        for (idx in listOf(2, 1)) {
-                                            val userArr = turn.optJSONArray(idx)
-                                            val t1 = userArr?.optJSONArray(0)?.optString(0, "") ?: ""
-                                            val t2 = if (t1.isEmpty()) userArr?.optString(0, "") ?: "" else t1
-                                            if (t2.isNotBlank() && !t2.startsWith("Ты собеседник в режиме живого разговора")) {
-                                                userText = t2
-                                                break
-                                            }
+                                        val userArr = turn.optJSONArray(2)
+                                        val t1 = userArr?.optJSONArray(0)?.optString(0, "") ?: ""
+                                        val t2 = if (t1.isEmpty()) userArr?.optString(0, "") ?: "" else t1
+                                        if (t2.isNotBlank() &&
+                                            !t2.startsWith("c_") &&
+                                            !t2.startsWith("r_") &&
+                                            !t2.startsWith("Ты собеседник в режиме живого разговора") &&
+                                            !t2.startsWith("Отвечай кратко, емко и разговорно")
+                                        ) {
+                                            userText = t2
                                         }
 
                                         val finalUserText = when {
@@ -1685,6 +1721,7 @@ class GeminiWebClient(
     suspend fun transcribeAttachment(
         att: Attachment
     ): Result<String> = withContext(Dispatchers.IO) {
+        var tempConvoId: String? = null
         try {
             var recognizedText = ""
             sendMessageStream(
@@ -1693,6 +1730,9 @@ class GeminiWebClient(
                 modelId = "default",
                 attachments = listOf(att)
             ).collect { msg ->
+                if (msg.conversationId.startsWith("c_")) {
+                    tempConvoId = msg.conversationId
+                }
                 if (msg.text.isNotBlank()) {
                     recognizedText = msg.text
                 }
@@ -1701,6 +1741,16 @@ class GeminiWebClient(
             Result.success(clean)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            val convoToDelete = tempConvoId
+            if (!convoToDelete.isNullOrBlank()) {
+                try {
+                    deleteConversation(convoToDelete)
+                    Log.d("GeminiWebClient", "Deleted temp transcription chat: $convoToDelete")
+                } catch (e: Exception) {
+                    Log.w("GeminiWebClient", "Failed to delete temp transcription chat $convoToDelete: ${e.message}")
+                }
+            }
         }
     }
 
@@ -2038,6 +2088,8 @@ class GeminiWebClient(
         private val PATTERN_BOQ_BL = Pattern.compile("\"(boq_gemini-web-uiserver_[0-9._p]+)\"")
         private val PATTERN_PUSH_ID = Pattern.compile("\"qKIAYe\":\"([^\"]+)\"")
         private val PATTERN_PCTX = Pattern.compile("\"Ylro7b\":\"([^\"]+)\"")
+        private val PATTERN_SPEECH_API_KEY = Pattern.compile("\"VVlN6d\":\"(AIzaSy[^\"]+)\"")
+        const val DEFAULT_SPEECH_API_KEY = "AIzaSyD6n9asBjvx1yBHfhFhfw_kpS9Faq0BZHM"
     }
 }
 

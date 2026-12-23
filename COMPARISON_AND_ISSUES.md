@@ -116,6 +116,15 @@
   2. Убрать мертвый метод `startVoiceRecording()` / `AudioRecorder` или перевести его на реальную запись файла с `localUri`.
   3. В `GeminiLiveDialog.kt` убрать вызов `voiceInputManager.startRecording()` из `startListeningCycle()`, оставив единственную точку запуска внутри `LaunchedEffect(liveState, isMicPaused)`.
   4. В `sendLiveAudioMessage`: гарантировать сохранение реального серверного `conversationId` и `(respId, choiceId)` в `conversationContextMap` до следующего хода, а также подставлять расшифрованную сервером реплику пользователя (`turn[3][1]`) сразу в список сообщений (с фоллбэком на `transcribeAudio`, если `hNvQHb` еще не вернул транскрипцию).
+- **Обновление (перехват нативного STT из Brave `gemini.google.com`)**:
+  - Веб-версия Gemini (`Начать голосовой ввод`) на Huawei без GMS использует потоковый Google S3 Speech WebChannel:
+    - Handshake: `POST https://speechs3proto2-pa.clients6.google.com/s3web/prod/streaming/channel?VER=8&RID=...&CVER=22&X-HTTP-Session-Id=gsessionid&t=1` (`count=0`)
+    - Поток ответов: `GET .../streaming/channel?gsessionid=...&VER=8&RID=rpc&SID=...`
+    - Поток аудио: `POST ...&ofs=0&req0___data__=<base64 protobuf>` (`beyond-a2a-recognizer`, `ru`, `bard-mobile-web`) + чанки `ofs=1..N` в WebM/Opus.
+  - В нашем клиенте на данном этапе:
+    1. `transcribeAttachment()` автоматически удаляет временный чат транскрибации (`GzXR5e`) в `finally`, не затрагивая основной диалог пользователя.
+    2. `sendLiveAudioMessage()` сначала расшифровывает аудио (с автоудалением временного чата), а затем отправляет в активный диалог **чистый текст** без вложения `live_voice.m4a` и без дублирования чатов.
+    3. При необходимости потоковой диктовки в реальном времени (как в браузере, без создания/удаления временного чата) можно подключить нативный клиент для `speechs3proto2-pa.clients6.google.com`.
 
 ---
 

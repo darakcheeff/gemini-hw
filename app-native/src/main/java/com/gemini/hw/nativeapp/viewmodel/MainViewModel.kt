@@ -11,6 +11,9 @@ import com.gemini.hw.core.repository.GemsAndSparkRepository
 import com.gemini.hw.core.repository.SavedPrompt
 import com.gemini.hw.core.repository.SavedPromptsRepository
 import com.gemini.hw.nativeapp.GeminiApp
+import com.gemini.hw.nativeapp.audio.GoogleS3StreamingSttClient
+import com.gemini.hw.nativeapp.audio.VoicePreferences
+import com.gemini.hw.nativeapp.audio.VoiceRecognitionMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +29,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val audioRecorder: AudioRecorder = AudioRecorder(application)
     val gemsAndSparkRepo: GemsAndSparkRepository = app.gemsAndSparkRepository
     val savedPromptsRepo: SavedPromptsRepository = app.savedPromptsRepository
+    private val voicePrefs = VoicePreferences(application)
+
+    private val _voiceMode = MutableStateFlow(voicePrefs.getVoiceMode())
+    val voiceMode: StateFlow<VoiceRecognitionMode> = _voiceMode.asStateFlow()
+
+    private val _vadPauseMs = MutableStateFlow(voicePrefs.getVadPauseMs())
+    val vadPauseMs: StateFlow<Int> = _vadPauseMs.asStateFlow()
+
+    fun setVoiceMode(mode: VoiceRecognitionMode) {
+        voicePrefs.setVoiceMode(mode)
+        _voiceMode.value = mode
+    }
+
+    fun setVadPauseMs(ms: Int) {
+        voicePrefs.setVadPauseMs(ms)
+        _vadPauseMs.value = voicePrefs.getVadPauseMs()
+    }
+
+    fun createS3StreamingClient(): GoogleS3StreamingSttClient = GoogleS3StreamingSttClient(client)
 
     val savedPrompts: StateFlow<List<SavedPrompt>> = savedPromptsRepo.prompts
 
@@ -719,7 +741,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendLiveAudioMessage(
         audioFile: java.io.File,
-        prompt: String = "Отвечай кратко, емко и разговорно, как собеседник в реальном времени.",
+        @Suppress("UNUSED_PARAMETER") prompt: String = "",
+        mimeType: String = "audio/mp4",
         onStreamingChunk: (String) -> Unit,
         onDone: (String) -> Unit,
         onError: (String) -> Unit
@@ -730,7 +753,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 id = userMsgId,
                 conversationId = _currentConversationId.value ?: "new",
                 role = MessageRole.USER,
-                text = "🎤 [Голосовой разговор]"
+                text = "🎤 Распознавание речи..."
             )
             _messages.value = _messages.value + userMsg
 
@@ -741,102 +764,121 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onError("Запись слишком короткая")
                     return@launch
                 }
-                val uploadRes = client.uploadFile(bytes, "live_voice.m4a", "audio/mp4")
-                if (uploadRes.isFailure) {
-                    onError(uploadRes.exceptionOrNull()?.message ?: "Не удалось отправить аудио")
+
+                // 1. Transcribe audio in a temporary chat that is immediately deleted (GzXR5e),
+                //    so the user's real chat stays clean (no live_voice.m4a file attachment or duplicate chat).
+                val tRes = client.transcribeAudio(bytes, mimeType)
+                val tText = tRes.getOrNull()?.trim().orEmpty()
+                val lower = tText.lowercase()
+                val looksLikeRefusal = tText.isBlank() ||
+                    lower.contains("не прикреплена") ||
+                    lower.contains("прикрепите файл") ||
+                    lower.contains("пустая аудиозапись") ||
+                    lower.contains("нет речи") ||
+                    lower.contains("no audio") ||
+                    lower.contains("audio file")
+                if (looksLikeRefusal) {
+                    _messages.value = _messages.value.filterNot { it.id == userMsgId }
+                    onError("Не удалось распознать речь, попробуйте ещё раз")
                     return@launch
                 }
-                val ref = uploadRes.getOrNull() ?: run {
-                    onError("Пустой ответ от сервера")
-                    return@launch
-                }
-                val att = Attachment(
-                    id = java.util.UUID.randomUUID().toString(),
-                    name = "live_voice.m4a",
-                    mimeType = "audio/mp4",
-                    url = ref,
-                    sizeBytes = bytes.size.toLong()
-                )
 
-                // Transcribe user's voice turn in parallel using the already uploaded attachment
-                var localTranscript = ""
-                val transcribeJob = viewModelScope.launch {
-                    val tRes = client.transcribeAttachment(att)
-                    val tText = tRes.getOrNull()?.trim().orEmpty()
-                    val lower = tText.lowercase()
-                    val looksLikeRefusal = lower.contains("не прикреплена") ||
-                        lower.contains("прикрепите файл") ||
-                        lower.contains("no audio")
-                    if (tText.isNotBlank() && !looksLikeRefusal) {
-                        localTranscript = tText
-                        _messages.value = _messages.value.map { m ->
-                            if (m.id == userMsgId) m.copy(text = tText) else m
-                        }
-                    }
+                liveUserTranscriptions.add(tText)
+                _messages.value = _messages.value.map { m ->
+                    if (m.id == userMsgId) m.copy(text = tText) else m
                 }
 
-                var fullResponse = ""
-                var modelRespId: String? = null
-                var modelChoiceId: String? = null
-                client.sendMessageStream(
-                    conversationId = _currentConversationId.value,
-                    prompt = prompt,
-                    modelId = _selectedModel.value?.id ?: GeminiModel.MODEL_FLASH_3_8.id,
-                    attachments = listOf(att),
-                    notebookId = _currentNotebook.value?.id,
-                    thinkingLevel = _thinkingLevel.value
-                ).collect { chunk ->
-                    if (chunk.conversationId.startsWith("c_") && _currentConversationId.value != chunk.conversationId) {
-                        _currentConversationId.value = chunk.conversationId
-                    }
-                    if (!chunk.responseId.isNullOrBlank()) modelRespId = chunk.responseId
-                    if (!chunk.choiceId.isNullOrBlank()) modelChoiceId = chunk.choiceId
-                    if (chunk.text.isNotBlank()) {
-                        fullResponse = chunk.text
-                        onStreamingChunk(fullResponse)
-                    }
-                }
-
-                transcribeJob.join()
-                if (localTranscript.isNotBlank()) {
-                    liveUserTranscriptions.add(localTranscript)
-                }
-
-                val modelMsg = ChatMessage(
-                    id = "live_m_" + System.currentTimeMillis(),
-                    conversationId = _currentConversationId.value ?: "new",
-                    role = MessageRole.MODEL,
-                    text = fullResponse,
-                    responseId = modelRespId,
-                    choiceId = modelChoiceId
-                )
-                _messages.value = _messages.value + modelMsg
-                val finalConvoId = _currentConversationId.value
-                if (!finalConvoId.isNullOrBlank() && finalConvoId.startsWith("c_")) {
-                    try {
-                        val historyRes = client.getConversationMessages(finalConvoId)
-                        if (historyRes.isSuccess && historyRes.getOrThrow().isNotEmpty()) {
-                            var userTurnIdx = 0
-                            _messages.value = historyRes.getOrThrow().map { msg ->
-                                if (msg.role == MessageRole.USER) {
-                                    val fallbackText = liveUserTranscriptions.getOrNull(userTurnIdx)
-                                    userTurnIdx++
-                                    if (msg.text == "🎤 [Голосовой разговор]" && !fallbackText.isNullOrBlank()) {
-                                        msg.copy(text = fallbackText)
-                                    } else msg
-                                } else msg
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
-                refreshConversations()
-                onDone(fullResponse)
+                // 2. Send clean recognized text to the active conversation (preserves full chat history)
+                dispatchLiveTextInternal(tText, userMsgId, onStreamingChunk, onDone, onError)
             } catch (e: Exception) {
+                _messages.value = _messages.value.filterNot { it.id == userMsgId }
                 onError(e.message ?: "Ошибка")
             } finally {
                 audioFile.delete()
             }
         }
+    }
+
+    /**
+     * Sends already-recognized text (from Google S3 Streaming STT) directly into the active conversation,
+     * with zero audio upload and zero temporary transcription chat.
+     */
+    fun sendLiveTextMessage(
+        recognizedText: String,
+        onStreamingChunk: (String) -> Unit,
+        onDone: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cleanText = recognizedText.trim()
+        if (cleanText.isBlank()) {
+            onError("Пустой текст речи")
+            return
+        }
+        viewModelScope.launch {
+            val userMsgId = "live_u_" + System.currentTimeMillis()
+            val userMsg = ChatMessage(
+                id = userMsgId,
+                conversationId = _currentConversationId.value ?: "new",
+                role = MessageRole.USER,
+                text = cleanText
+            )
+            _messages.value = _messages.value + userMsg
+            liveUserTranscriptions.add(cleanText)
+            try {
+                dispatchLiveTextInternal(cleanText, userMsgId, onStreamingChunk, onDone, onError)
+            } catch (e: Exception) {
+                _messages.value = _messages.value.filterNot { it.id == userMsgId }
+                onError(e.message ?: "Ошибка")
+            }
+        }
+    }
+
+    private suspend fun dispatchLiveTextInternal(
+        cleanText: String,
+        userMsgId: String,
+        onStreamingChunk: (String) -> Unit,
+        onDone: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        var fullResponse = ""
+        var modelRespId: String? = null
+        var modelChoiceId: String? = null
+        client.sendMessageStream(
+            conversationId = _currentConversationId.value,
+            prompt = cleanText,
+            modelId = _selectedModel.value?.id ?: GeminiModel.MODEL_FLASH_3_8.id,
+            attachments = emptyList(),
+            notebookId = _currentNotebook.value?.id,
+            thinkingLevel = _thinkingLevel.value
+        ).collect { chunk ->
+            if (chunk.conversationId.startsWith("c_") && _currentConversationId.value != chunk.conversationId) {
+                _currentConversationId.value = chunk.conversationId
+            }
+            if (!chunk.responseId.isNullOrBlank()) modelRespId = chunk.responseId
+            if (!chunk.choiceId.isNullOrBlank()) modelChoiceId = chunk.choiceId
+            if (chunk.text.isNotBlank()) {
+                fullResponse = chunk.text
+                onStreamingChunk(fullResponse)
+            }
+        }
+
+        if (fullResponse.isBlank()) {
+            _messages.value = _messages.value.filterNot { it.id == userMsgId }
+            onError("Пустой ответ от Gemini")
+            return
+        }
+
+        val modelMsg = ChatMessage(
+            id = "live_m_" + System.currentTimeMillis(),
+            conversationId = _currentConversationId.value ?: "new",
+            role = MessageRole.MODEL,
+            text = fullResponse,
+            responseId = modelRespId,
+            choiceId = modelChoiceId
+        )
+        _messages.value = _messages.value + modelMsg
+        refreshConversations()
+        onDone(fullResponse)
     }
 
     /**

@@ -25,11 +25,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.gemini.hw.nativeapp.audio.HybridVoiceCaptureManager
 import com.gemini.hw.nativeapp.audio.TtsManager
 import com.gemini.hw.nativeapp.audio.VoiceInputManager
+import com.gemini.hw.nativeapp.audio.VoiceRecognitionMode
 import com.gemini.hw.nativeapp.viewmodel.MainViewModel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
 
 enum class LiveState {
     LISTENING,
@@ -42,16 +44,28 @@ fun GeminiLiveDialog(
     onDismiss: () -> Unit,
     viewModel: MainViewModel,
     ttsManager: TtsManager,
-    voiceInputManager: VoiceInputManager
+    @Suppress("UNUSED_PARAMETER") voiceInputManager: VoiceInputManager
 ) {
     val context = LocalContext.current
+    val voiceMode by viewModel.voiceMode.collectAsState()
+    val vadPauseMs by viewModel.vadPauseMs.collectAsState()
+
+    // Active engine can auto-fallback from S3 to Local VAD if S3 fails
+    var activeMode by remember(voiceMode) { mutableStateOf(voiceMode) }
     var liveState by remember { mutableStateOf(LiveState.LISTENING) }
     var userSubtitle by remember { mutableStateOf("Говорите, Gemini слушает...") }
     var geminiResponseText by remember { mutableStateOf("") }
     var currentAmplitude by remember { mutableFloatStateOf(0f) }
-    var isMicPaused by remember { mutableStateOf(false) }
+    var listenCycleKey by remember { mutableIntStateOf(0) }
 
-    // Pulsing circle animation
+    val captureManager = remember(vadPauseMs) {
+        HybridVoiceCaptureManager(
+            context = context,
+            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(5, 18)
+        )
+    }
+    val s3Client = remember { viewModel.createS3StreamingClient() }
+
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val idlePulse by infiniteTransition.animateFloat(
         initialValue = 0.95f,
@@ -63,29 +77,27 @@ fun GeminiLiveDialog(
         label = "idleScale"
     )
 
-    // Function to start listening for user voice (recording itself is triggered by LaunchedEffect)
-    fun startListeningCycle() {
-        if (isMicPaused) return
+    fun resumeListening(statusText: String = "Слушаю вас...") {
         liveState = LiveState.LISTENING
-        userSubtitle = "Слушаю вас..."
+        userSubtitle = statusText
+        captureManager.setDucking(false)
+        listenCycleKey++
     }
 
-    // Function to finish utterance and send to Gemini
-    fun finishAndSend() {
+    fun handleRecognizedText(text: String) {
         if (liveState != LiveState.LISTENING) return
-        val recordedFile = voiceInputManager.stopRecording()
-        if (recordedFile == null || !recordedFile.exists() || recordedFile.length() < 1000) {
-            userSubtitle = "Голос не распознан. Попробуйте еще раз."
-            startListeningCycle()
+        val clean = text.trim()
+        if (clean.isBlank()) {
+            resumeListening("Голос не распознан. Попробуйте ещё раз.")
             return
         }
-
+        s3Client.stopSession(sendEnd = false)
+        captureManager.setDucking(true)
         liveState = LiveState.THINKING
-        userSubtitle = "Обработка речи..."
+        userSubtitle = clean
 
-        viewModel.sendLiveAudioMessage(
-            audioFile = recordedFile,
-            prompt = "Ты собеседник в режиме живого разговора. Отвечай лаконично, естественно, разговорным стилем, емко (1-3 предложения), на русском языке.",
+        viewModel.sendLiveTextMessage(
+            recognizedText = clean,
             onStreamingChunk = { chunk ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = chunk
@@ -93,60 +105,169 @@ fun GeminiLiveDialog(
             onDone = { fullAnswer ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = fullAnswer
-                // Read aloud via TTS
                 ttsManager.speak("live_msg_${System.currentTimeMillis()}", fullAnswer) {
-                    // When Gemini finishes speaking, automatically resume listening cycle!
-                    startListeningCycle()
+                    resumeListening()
                 }
             },
             onError = { err ->
-                liveState = LiveState.LISTENING
-                userSubtitle = "Ошибка: $err"
-                startListeningCycle()
+                resumeListening("Ошибка: $err")
             }
         )
     }
 
-    // Monitor amplitude periodically while listening
-    LaunchedEffect(liveState, isMicPaused) {
-        if (liveState == LiveState.LISTENING && !isMicPaused) {
-            voiceInputManager.startRecording()
-            var silenceCounter = 0
-            var speechDetected = false
+    fun handleCompletedWav(wavFile: File) {
+        if (liveState != LiveState.LISTENING) {
+            wavFile.delete()
+            return
+        }
+        captureManager.setDucking(true)
+        liveState = LiveState.THINKING
+        userSubtitle = "Распознавание речи..."
 
-            while (isActive && liveState == LiveState.LISTENING) {
-                delay(100)
-                val amp = voiceInputManager.getMaxAmplitude()
-                val normalizedAmp = (amp / 15000f).coerceIn(0f, 1f)
-                currentAmplitude = normalizedAmp
-
-                if (amp > 2500) {
-                    speechDetected = true
-                    silenceCounter = 0
-                    userSubtitle = "Слушаю речь..."
-                } else if (speechDetected) {
-                    silenceCounter++
-                    // If silence detected for 1.8 seconds after speech, auto send!
-                    if (silenceCounter > 18) {
-                        finishAndSend()
-                        break
-                    }
+        viewModel.sendLiveAudioMessage(
+            audioFile = wavFile,
+            mimeType = "audio/wav",
+            onStreamingChunk = { chunk ->
+                liveState = LiveState.SPEAKING
+                geminiResponseText = chunk
+            },
+            onDone = { fullAnswer ->
+                liveState = LiveState.SPEAKING
+                geminiResponseText = fullAnswer
+                ttsManager.speak("live_msg_${System.currentTimeMillis()}", fullAnswer) {
+                    resumeListening()
                 }
+            },
+            onError = { err ->
+                resumeListening("Ошибка: $err")
+            }
+        )
+    }
+
+    fun triggerManualSend() {
+        if (liveState != LiveState.LISTENING) return
+        if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+            s3Client.finishAudioInput()
+            userSubtitle = "Завершение распознавания..."
+        } else {
+            val wav = captureManager.stopAndFlushWav()
+            if (wav != null) {
+                handleCompletedWav(wav)
+            } else {
+                resumeListening("Запись слишком короткая, говорите...")
             }
         }
     }
 
-    // Cleanup when dismissed
+    // Start/restart listening cycle whenever liveState == LISTENING or mode changes
+    LaunchedEffect(liveState, activeMode, listenCycleKey) {
+        if (liveState != LiveState.LISTENING) return@LaunchedEffect
+
+        if (!captureManager.isActiveCapture) {
+            captureManager.startCapture { err ->
+                userSubtitle = err
+            }
+        }
+        captureManager.setDucking(false)
+
+        // Collect live RMS amplitude for orb animation
+        val rmsJob = launch {
+            captureManager.waveformRmsFlow.collect { amp ->
+                currentAmplitude = amp
+            }
+        }
+
+        if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+            var s3Failed = false
+            val started = s3Client.startSession(
+                language = "ru",
+                onPartialResult = { partial ->
+                    if (liveState == LiveState.LISTENING) {
+                        userSubtitle = partial
+                    }
+                },
+                onFinalResult = { finalText ->
+                    handleRecognizedText(finalText)
+                },
+                onEndOfSpeech = {
+                    if (liveState == LiveState.LISTENING) {
+                        captureManager.setDucking(true)
+                    }
+                },
+                onError = { err ->
+                    if (liveState == LiveState.LISTENING && !s3Failed) {
+                        s3Failed = true
+                        s3Client.stopSession(sendEnd = false)
+                        activeMode = VoiceRecognitionMode.LOCAL_VAD_GEMINI
+                        userSubtitle = "S3 недоступен ($err) — переключено на локальный VAD"
+                    }
+                }
+            )
+            if (!started) {
+                activeMode = VoiceRecognitionMode.LOCAL_VAD_GEMINI
+                rmsJob.cancel()
+                return@LaunchedEffect
+            }
+
+            // Stream 16 kHz PCM chunks straight into Google S3 WebChannel
+            val streamJob = launch {
+                captureManager.audioChunkFlow.collect { pcm ->
+                    if (liveState == LiveState.LISTENING) {
+                        s3Client.sendPcmChunk(pcm)
+                    }
+                }
+            }
+            // Local VAD safety net: if user finishes speaking and S3 hasn't closed yet, flush S3
+            val vadFlushJob = launch {
+                captureManager.completedPhraseWavFlow.collect { wav ->
+                    wav.delete()
+                    if (liveState == LiveState.LISTENING) {
+                        s3Client.finishAudioInput()
+                    }
+                }
+            }
+            try {
+                streamJob.join()
+            } finally {
+                rmsJob.cancel()
+                vadFlushJob.cancel()
+                s3Client.stopSession(sendEnd = false)
+            }
+        } else {
+            // Mode 1: Offline GoogleEndpointer + Adaptive VAD
+            val speechStatusJob = launch {
+                captureManager.speechActiveFlow.collect { speaking ->
+                    if (liveState == LiveState.LISTENING) {
+                        userSubtitle = if (speaking) "Слушаю речь..." else "Слушаю вас..."
+                    }
+                }
+            }
+            val wavJob = launch {
+                captureManager.completedPhraseWavFlow.collect { wavFile ->
+                    handleCompletedWav(wavFile)
+                }
+            }
+            try {
+                wavJob.join()
+            } finally {
+                rmsJob.cancel()
+                speechStatusJob.cancel()
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
-            voiceInputManager.stopRecording()
+            s3Client.stopSession(sendEnd = false)
+            captureManager.stopCapture()
             ttsManager.stop()
         }
     }
 
     Dialog(
         onDismissRequest = {
-            voiceInputManager.stopRecording()
+            s3Client.stopSession(sendEnd = false)
+            captureManager.stopCapture()
             ttsManager.stop()
             onDismiss()
         },
@@ -163,7 +284,7 @@ fun GeminiLiveDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Bar
+                // Top Bar with live engine switcher chip
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -174,7 +295,7 @@ fun GeminiLiveDialog(
                             Icons.Default.AutoAwesome,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
@@ -184,21 +305,52 @@ fun GeminiLiveDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Автономный голосовой режим",
+                                text = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                    "Потоковый S3 (как в браузере)"
+                                } else {
+                                    val neural = if (captureManager.isNeuralEngineActive) "GoogleEndpointer" else "Адаптивный VAD"
+                                    "Локальный VAD • $neural (${vadPauseMs} мс)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    IconButton(
-                        onClick = {
-                            voiceInputManager.stopRecording()
-                            ttsManager.stop()
-                            onDismiss()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
+                            selected = activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING,
+                            onClick = {
+                                val next = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                    VoiceRecognitionMode.LOCAL_VAD_GEMINI
+                                } else {
+                                    VoiceRecognitionMode.GOOGLE_S3_STREAMING
+                                }
+                                viewModel.setVoiceMode(next)
+                                activeMode = next
+                                s3Client.stopSession(sendEnd = false)
+                                if (liveState == LiveState.LISTENING) {
+                                    listenCycleKey++
+                                }
+                            },
+                            label = {
+                                Text(
+                                    if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) "S3" else "VAD",
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(
+                            onClick = {
+                                s3Client.stopSession(sendEnd = false)
+                                captureManager.stopCapture()
+                                ttsManager.stop()
+                                onDismiss()
+                            }
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Закрыть")
                         }
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Закрыть")
                     }
                 }
 
@@ -208,7 +360,6 @@ fun GeminiLiveDialog(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    // Pulsing animated orb
                     val orbScale = when (liveState) {
                         LiveState.LISTENING -> (1f + currentAmplitude * 0.4f) * idlePulse
                         LiveState.THINKING -> idlePulse * 0.95f
@@ -239,7 +390,7 @@ fun GeminiLiveDialog(
                             .background(Brush.radialGradient(gradientColors))
                             .clickable {
                                 if (liveState == LiveState.LISTENING) {
-                                    finishAndSend()
+                                    triggerManualSend()
                                 }
                             }
                     ) {
@@ -270,7 +421,6 @@ fun GeminiLiveDialog(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Text subtitle
                     Card(
                         modifier = Modifier
                             .fillMaxWidth(0.9f)
@@ -309,14 +459,13 @@ fun GeminiLiveDialog(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Finish utterance button / manual trigger
                     Button(
                         onClick = {
                             if (liveState == LiveState.LISTENING) {
-                                finishAndSend()
+                                triggerManualSend()
                             } else if (liveState == LiveState.SPEAKING) {
                                 ttsManager.stop()
-                                startListeningCycle()
+                                resumeListening()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -333,10 +482,10 @@ fun GeminiLiveDialog(
                         Text(if (liveState == LiveState.LISTENING) "Отправить" else "Продолжить")
                     }
 
-                    // End Live Session
                     IconButton(
                         onClick = {
-                            voiceInputManager.stopRecording()
+                            s3Client.stopSession(sendEnd = false)
+                            captureManager.stopCapture()
                             ttsManager.stop()
                             onDismiss()
                         },
