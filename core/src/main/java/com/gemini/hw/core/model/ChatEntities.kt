@@ -34,7 +34,9 @@ data class Attachment(
     val isGenerated: Boolean = false,
     val isVideo: Boolean = false,
     val downloadUrl: String? = null,
-    val previewUrl: String? = null
+    val previewUrl: String? = null,
+    val driveId: String? = null,
+    val photosMediaKey: String? = null
 )
 
 @Serializable

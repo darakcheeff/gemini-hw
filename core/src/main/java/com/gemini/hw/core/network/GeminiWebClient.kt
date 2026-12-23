@@ -399,27 +399,59 @@ class GeminiWebClient(
             val refs = JSONArray()
             if (attachments.isNotEmpty()) {
                 for (att in attachments) {
-                    val refPath = att.url
-                    if (!refPath.isNullOrBlank()) {
-                        val kind = when {
-                            att.mimeType.startsWith("image/") -> 1
-                            att.mimeType.startsWith("audio/") -> 2
-                            att.mimeType.startsWith("video/") -> 4
-                            else -> 3
+                    val kind = when {
+                        att.mimeType.startsWith("image/") -> 1
+                        att.mimeType.startsWith("audio/") -> 2
+                        att.mimeType.startsWith("video/") -> 4
+                        else -> 3
+                    }
+                    when {
+                        !att.driveId.isNullOrBlank() -> {
+                            // Zero-download Google Drive reference (field 5 / index 4 in FileAttachment proto)
+                            val driveObj = JSONArray().apply {
+                                put(JSONArray().put(att.driveId))
+                                put(kind)
+                                put(att.url ?: "https://drive.google.com/file/d/${att.driveId}/view")
+                                put(att.mimeType.ifBlank { "application/octet-stream" })
+                            }
+                            val item = JSONArray().apply {
+                                put(JSONObject.NULL)
+                                put(att.name)
+                                put(JSONObject.NULL)
+                                put(JSONObject.NULL)
+                                put(driveObj)
+                            }
+                            refs.put(item)
                         }
-                        val meta = JSONArray().apply {
-                            put(refPath)
-                            put(kind)
-                            put(JSONObject.NULL)
-                            put(att.mimeType)
+                        !att.photosMediaKey.isNullOrBlank() -> {
+                            // Zero-download Google Photos reference (field 8 / index 7 in FileAttachment proto)
+                            val photosObj = JSONArray().apply {
+                                put(JSONArray().put(att.photosMediaKey))
+                                put(att.mimeType.ifBlank { "image/jpeg" })
+                            }
+                            val item = JSONArray().apply {
+                                put(JSONObject.NULL)
+                                put(att.name)
+                                for (i in 2..6) put(JSONObject.NULL)
+                                put(photosObj)
+                            }
+                            refs.put(item)
                         }
-                        val item = JSONArray().apply {
-                            put(meta)
-                            put(att.name)
-                            for (i in 2..7) put(JSONObject.NULL)
-                            put(JSONArray().apply { put(0) })
+                        !att.url.isNullOrBlank() -> {
+                            val meta = JSONArray().apply {
+                                put(att.url)
+                                put(kind)
+                                put(JSONObject.NULL)
+                                put(att.mimeType)
+                            }
+                            val item = JSONArray().apply {
+                                put(meta)
+                                put(att.name)
+                                for (i in 2..7) put(JSONObject.NULL)
+                                put(JSONArray().apply { put(0) })
+                            }
+                            refs.put(item)
                         }
-                        refs.put(item)
                     }
                 }
             }

@@ -138,8 +138,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Downloads a picked Google Drive / Google Photos file using the authenticated session cookies,
-     * caches it locally, and attaches it as a real native Attachment chip (uploaded via Scotty on send).
+     * Attaches a picked Google Drive (driveId) or Google Photos (mediaKey) item instantly
+     * without downloading file bytes — StreamGenerate resolves the cloud reference server-side,
+     * identical to the official Gemini web client.
+     */
+    fun attachCloudReference(
+        fileId: String,
+        name: String,
+        isPhotos: Boolean,
+        pageUrl: String? = null,
+        previewUrl: String? = null,
+        mimeType: String = if (isPhotos) "image/jpeg" else "application/octet-stream",
+        sizeBytes: Long = 0
+    ): String {
+        val resolvedMime = mimeType.ifBlank { if (isPhotos) "image/jpeg" else "application/octet-stream" }
+        val finalName = name.trim().ifBlank { if (isPhotos) "photo.jpg" else "drive_file" }
+        val att = Attachment(
+            id = (if (isPhotos) "photos_" else "drive_") + System.currentTimeMillis(),
+            name = finalName,
+            mimeType = resolvedMime,
+            url = if (!isPhotos) (pageUrl ?: "https://drive.google.com/file/d/$fileId/view") else null,
+            previewUrl = previewUrl,
+            sizeBytes = sizeBytes,
+            driveId = if (!isPhotos) fileId else null,
+            photosMediaKey = if (isPhotos) fileId else null
+        )
+        addAttachment(att)
+        return finalName
+    }
+
+    /**
+     * Legacy fallback: downloads a picked Google Drive / Google Photos file using session cookies.
      */
     fun attachCloudFile(
         fileId: String,
@@ -671,9 +700,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: _conversations.value.firstOrNull { it.id == convoId }?.notebookId
 
             try {
-                // Upload local attachments if any
+                // Upload local attachments if any (Drive & Photos cloud references skip upload)
                 val readyAttachments = attachments.map { att ->
-                    if (att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()) {
+                    if (att.driveId == null && att.photosMediaKey == null && att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()) {
                         try {
                             val uri = android.net.Uri.parse(att.localUri)
                             val bytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {

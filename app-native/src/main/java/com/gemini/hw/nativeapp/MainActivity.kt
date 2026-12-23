@@ -1809,20 +1809,16 @@ fun MainScreen(
             mode = mode,
             accountIndex = activeAccountIndex,
             onFilePicked = { picked ->
-                Toast.makeText(context, "Загрузка вложения...", Toast.LENGTH_SHORT).show()
-                viewModel.attachCloudFile(
+                val finalName = viewModel.attachCloudReference(
                     fileId = picked.id,
                     name = picked.name,
+                    isPhotos = picked.source == GooglePickerMode.PHOTOS,
                     pageUrl = picked.url,
-                    directImageUrl = picked.directImageUrl,
+                    previewUrl = picked.directImageUrl,
                     mimeType = picked.mimeType,
-                    onSuccess = { finalName ->
-                        Toast.makeText(context, "Прикреплено: $finalName", Toast.LENGTH_SHORT).show()
-                    },
-                    onError = { err ->
-                        Toast.makeText(context, "Ошибка загрузки файла: $err", Toast.LENGTH_LONG).show()
-                    }
+                    sizeBytes = picked.sizeBytes
                 )
+                Toast.makeText(context, "Прикреплено: $finalName", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { googlePickerMode = null }
         )

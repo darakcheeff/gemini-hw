@@ -1,17 +1,21 @@
 package com.gemini.hw.nativeapp.ui.components
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
 
 enum class GooglePickerMode {
     DRIVE,
@@ -38,7 +44,9 @@ data class DrivePickedFile(
     val name: String,
     val mimeType: String,
     val url: String,
-    val directImageUrl: String? = null
+    val directImageUrl: String? = null,
+    val source: GooglePickerMode = GooglePickerMode.DRIVE,
+    val sizeBytes: Long = 0
 )
 
 /**
@@ -49,7 +57,6 @@ fun GoogleDriveIcon(modifier: Modifier = Modifier.size(24.dp)) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        // Left green ribbon
         val green = Path().apply {
             moveTo(w * 0.34f, h * 0.12f)
             lineTo(w * 0.50f, h * 0.40f)
@@ -59,7 +66,6 @@ fun GoogleDriveIcon(modifier: Modifier = Modifier.size(24.dp)) {
         }
         drawPath(green, Color(0xFF0F9D58))
 
-        // Right yellow ribbon
         val yellow = Path().apply {
             moveTo(w * 0.34f, h * 0.12f)
             lineTo(w * 0.66f, h * 0.12f)
@@ -69,7 +75,6 @@ fun GoogleDriveIcon(modifier: Modifier = Modifier.size(24.dp)) {
         }
         drawPath(yellow, Color(0xFFF4B400))
 
-        // Bottom blue ribbon
         val blue = Path().apply {
             moveTo(w * 0.36f, h * 0.58f)
             lineTo(w * 0.92f, h * 0.58f)
@@ -93,7 +98,6 @@ fun GooglePhotosIcon(modifier: Modifier = Modifier.size(24.dp)) {
         val cy = h / 2f
         val r = minOf(w, h) * 0.44f
 
-        // Top-right petal (Red)
         drawArc(
             color = Color(0xFFEA4335),
             startAngle = 180f,
@@ -102,7 +106,6 @@ fun GooglePhotosIcon(modifier: Modifier = Modifier.size(24.dp)) {
             topLeft = Offset(cx, cy - r),
             size = Size(r, r)
         )
-        // Bottom-right petal (Blue)
         drawArc(
             color = Color(0xFF4285F4),
             startAngle = 270f,
@@ -111,7 +114,6 @@ fun GooglePhotosIcon(modifier: Modifier = Modifier.size(24.dp)) {
             topLeft = Offset(cx, cy),
             size = Size(r, r)
         )
-        // Bottom-left petal (Green)
         drawArc(
             color = Color(0xFF34A853),
             startAngle = 0f,
@@ -120,7 +122,6 @@ fun GooglePhotosIcon(modifier: Modifier = Modifier.size(24.dp)) {
             topLeft = Offset(cx - r, cy),
             size = Size(r, r)
         )
-        // Top-left petal (Yellow)
         drawArc(
             color = Color(0xFFFBBC04),
             startAngle = 90f,
@@ -132,10 +133,155 @@ fun GooglePhotosIcon(modifier: Modifier = Modifier.size(24.dp)) {
     }
 }
 
+private const val PICKER_HOST_URL = "https://gemini.google.com/__picker_host"
+
+private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): String {
+    val isPhotos = mode == GooglePickerMode.PHOTOS
+    val title = if (isPhotos) "Google Фото" else "Google Диск"
+    return """
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #131314; color: #e3e3e3;
+    font-family: -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  }
+  #status {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px;
+    font-size: 14px; color: #b0b3b8; text-align: center; padding: 24px;
+  }
+  .picker-dialog-bg {
+    display: none !important;
+  }
+  .picker-dialog {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    max-width: none !important;
+    max-height: none !important;
+  }
+  .picker-dialog-content {
+    width: 100vw !important;
+    height: 100vh !important;
+    padding: 0 !important;
+  }
+  .picker-dialog-content iframe {
+    width: 100vw !important;
+    height: 100vh !important;
+    border: none !important;
+  }
+</style>
+</head>
+<body>
+<div id="status">Загрузка $title…</div>
+<script>
+  var ACCOUNT_INDEX = $accountIndex;
+  var IS_PHOTOS = $isPhotos;
+  var pickerInstance = null;
+
+  function reportError(msg) {
+    var el = document.getElementById('status');
+    if (el) el.textContent = 'Ошибка: ' + msg;
+    try { AndroidPicker.onError(String(msg)); } catch (e) {}
+  }
+
+  function openPicker() {
+    try {
+      if (!window.google || !google.picker) {
+        reportError('Google Picker API не загрузился');
+        return;
+      }
+      var w = Math.max(window.innerWidth || 360, 320);
+      var h = Math.max(window.innerHeight || 640, 400);
+      var builder = new google.picker.PickerBuilder()
+        .setLocale('ru')
+        .setOrigin('https://gemini.google.com')
+        .setAuthUser(String(ACCOUNT_INDEX))
+        .setSize(w, h)
+        .setTitle('$title')
+        .setCallback(function(data) {
+          try {
+            if (!data) return;
+            var action = data[google.picker.Response.ACTION] || data.action;
+            if (action === google.picker.Action.LOADED) {
+              var el = document.getElementById('status');
+              if (el) el.style.display = 'none';
+              AndroidPicker.onLoaded();
+            } else if (action === google.picker.Action.PICKED) {
+              var docs = data[google.picker.Response.DOCUMENTS] || data.docs || [];
+              if (docs.length > 0) {
+                var d = docs[0];
+                var payload = {
+                  id: d[google.picker.Document.ID] || d.id || '',
+                  name: d[google.picker.Document.NAME] || d.name || '',
+                  mimeType: d[google.picker.Document.MIME_TYPE] || d.mimeType || '',
+                  url: d[google.picker.Document.URL] || d.url || '',
+                  iconUrl: d[google.picker.Document.ICON_URL] || d.iconUrl || '',
+                  sizeBytes: d[google.picker.Document.SIZE_BYTES] || d.sizeBytes || 0
+                };
+                AndroidPicker.onPicked(JSON.stringify(payload));
+              }
+            } else if (action === google.picker.Action.CANCEL) {
+              AndroidPicker.onCancelled();
+            }
+          } catch (cbErr) {
+            reportError(cbErr.message || cbErr);
+          }
+        });
+
+      if (IS_PHOTOS) {
+        builder.addView(new google.picker.View(google.picker.ViewId.PHOTOS));
+        builder.addView(new google.picker.View(google.picker.ViewId.PHOTO_ALBUMS));
+      } else {
+        var docsView = new google.picker.DocsView(google.picker.ViewId.DOCS)
+          .setIncludeFolders(true)
+          .setSelectFolderEnabled(false);
+        builder.addView(docsView);
+        builder.addView(new google.picker.View(google.picker.ViewId.RECENTLY_PICKED));
+      }
+
+      pickerInstance = builder.build();
+      pickerInstance.setVisible(true);
+    } catch (e) {
+      reportError(e.message || e);
+    }
+  }
+
+  function onApiLoad() {
+    try {
+      gapi.load('picker', {
+        callback: openPicker,
+        onerror: function() { reportError('Не удалось загрузить модуль picker'); },
+        timeout: 15000,
+        ontimeout: function() { reportError('Таймаут загрузки Google Picker'); }
+      });
+    } catch (e) {
+      reportError(e.message || e);
+    }
+  }
+</script>
+<script src="https://apis.google.com/js/api.js" onload="onApiLoad()" onerror="reportError('Не удалось загрузить apis.google.com')"></script>
+</body>
+</html>
+    """.trimIndent()
+}
+
 /**
- * Full-screen authenticated WebView browser for Google Drive and Google Photos
- * using the app's active Google session cookies (/u/$accountIndex/).
- * Lets the user browse, search, preview any file or photo and attach it with one tap.
+ * Full-screen official Google Picker dialog for Google Drive and Google Photos,
+ * hosted on an intercepted https://gemini.google.com/__picker_host origin so
+ * Google Picker v2 uses the app's active Google session cookies and returns
+ * native Drive cosmoId / Photos mediaKey without downloading file bytes.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -147,138 +293,9 @@ fun GoogleDrivePickerDialog(
     onDismiss: () -> Unit
 ) {
     var isLoading by remember { mutableStateOf(true) }
-    var currentUrl by remember { mutableStateOf("") }
-    var currentTitle by remember { mutableStateOf("") }
-    var detectedFile by remember { mutableStateOf<DrivePickedFile?>(null) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    val startUrl = remember(mode, accountIndex) {
-        if (mode == GooglePickerMode.PHOTOS) {
-            "https://photos.google.com/u/$accountIndex/"
-        } else {
-            "https://drive.google.com/drive/u/$accountIndex/my-drive"
-        }
-    }
-
-    // Poll WebView DOM & URL every 600ms so SPA modal previews in Drive / Photos are detected immediately
-    LaunchedEffect(webViewRef, mode) {
-        val inspectJs = if (mode == GooglePickerMode.PHOTOS) {
-            """
-            (function() {
-              try {
-                var u = window.location.href || '';
-                if (u.indexOf('/photo/') !== -1 || u.indexOf('/share/') !== -1) {
-                  var bestImg = '';
-                  var bestArea = 0;
-                  var imgs = document.querySelectorAll('img');
-                  for (var i = 0; i < imgs.length; i++) {
-                    var s = imgs[i].src || '';
-                    if (s.indexOf('googleusercontent.com') !== -1) {
-                      var area = (imgs[i].clientWidth || 0) * (imgs[i].clientHeight || 0);
-                      if (area > bestArea) { bestArea = area; bestImg = s; }
-                    }
-                  }
-                  return JSON.stringify({ id: u.split('/').pop(), name: 'photo_' + Date.now() + '.jpg', url: u, directImageUrl: bestImg, mime: 'image/jpeg' });
-                }
-                return '';
-              } catch(e) { return ''; }
-            })();
-            """.trimIndent()
-        } else {
-            """
-            (function() {
-              try {
-                var u = window.location.href || '';
-                var m = u.match(/\/d\/([A-Za-z0-9_-]{10,})/) || u.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
-                if (m) {
-                  var t = (document.title || '').replace(/\s*-\s*Google.*$/i, '').trim();
-                  return JSON.stringify({ id: m[1], name: t || 'drive_file', url: u, mime: 'application/octet-stream' });
-                }
-                var id = '';
-                var title = '';
-                var viewer = document.querySelector('[role="dialog"], .ndfHFb-c4YZDc, .a-b-Sh-ng, [data-target="doc"]');
-                if (viewer) {
-                  var html = viewer.innerHTML || '';
-                  var dm = html.match(/\/d\/([A-Za-z0-9_-]{15,})/) || html.match(/[?&]id=([A-Za-z0-9_-]{15,})/) || html.match(/data-id="([A-Za-z0-9_-]{15,})"/);
-                  if (dm) id = dm[1];
-                  var heading = viewer.querySelector('[role="heading"], .ndfHFb-c4YZDc-FmFZcf-NnAfwf-i5oIFb, h1, h2');
-                  if (heading && heading.textContent) title = heading.textContent.trim();
-                }
-                if (!id) {
-                  var iframes = document.querySelectorAll('iframe');
-                  for (var i = 0; i < iframes.length; i++) {
-                    var s = iframes[i].src || '';
-                    var im = s.match(/\/d\/([A-Za-z0-9_-]{15,})/) || s.match(/[?&]id=([A-Za-z0-9_-]{15,})/);
-                    if (im) { id = im[1]; break; }
-                  }
-                }
-                if (!id) {
-                  var sel = document.querySelector('[aria-selected="true"][data-id], [data-id].a-s-tb-pa');
-                  if (sel) {
-                    id = sel.getAttribute('data-id') || '';
-                    var lbl = sel.getAttribute('aria-label') || sel.textContent || '';
-                    title = lbl.trim().split('\n')[0].split(',')[0].trim();
-                  }
-                }
-                if (id) {
-                  if (!title || title === 'Мой диск' || title === 'Google Диск') {
-                    var el = document.querySelector('[data-id="' + id + '"]');
-                    if (el) {
-                      var t2 = (el.getAttribute('aria-label') || el.textContent || '').trim().split('\n')[0];
-                      if (t2) title = t2;
-                    }
-                  }
-                  return JSON.stringify({
-                    id: id,
-                    name: title || ('drive_' + id.slice(0, 8)),
-                    url: 'https://drive.google.com/file/d/' + id + '/view',
-                    mime: 'application/octet-stream'
-                  });
-                }
-                return '';
-              } catch(e) { return ''; }
-            })();
-            """.trimIndent()
-        }
-
-        while (true) {
-            kotlinx.coroutines.delay(650)
-            val wv = webViewRef ?: continue
-            wv.evaluateJavascript(inspectJs) { raw ->
-                try {
-                    val unquoted = org.json.JSONTokener(raw ?: "").nextValue() as? String
-                    if (!unquoted.isNullOrBlank() && unquoted.startsWith("{")) {
-                        val obj = org.json.JSONObject(unquoted)
-                        val id = obj.optString("id", "")
-                        val url = obj.optString("url", "")
-                        val rawName = obj.optString("name", "")
-                            .replace(" - Google Диск", "")
-                            .replace(" - Google Drive", "")
-                            .replace(" - Google Таблицы", "")
-                            .replace(" - Google Документы", "")
-                            .replace(" - Google Презентации", "")
-                            .replace(" - Google Фото", "")
-                            .trim()
-                        val mime = obj.optString("mime", "application/octet-stream")
-                        val directImg = obj.optString("directImageUrl", "").takeIf { it.startsWith("https://") }
-                        if (id.isNotBlank() && url.isNotBlank()) {
-                            detectedFile = DrivePickedFile(
-                                id = id,
-                                name = rawName.ifBlank { if (mode == GooglePickerMode.PHOTOS) "photo.jpg" else "drive_file" },
-                                mimeType = mime,
-                                url = url,
-                                directImageUrl = directImg
-                            )
-                        }
-                    } else {
-                        detectedFile = null
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    val canAttach = detectedFile != null
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val pickerHtml = remember(mode, accountIndex) { buildOfficialPickerHtml(mode, accountIndex) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -295,51 +312,16 @@ fun GoogleDrivePickerDialog(
                                 GoogleDriveIcon(Modifier.size(22.dp))
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    if (mode == GooglePickerMode.PHOTOS) "Google Фото" else "Google Диск",
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp
-                                )
-                                Text(
-                                    if (canAttach) "Нажмите «Прикрепить»" else "Откройте нужный файл или фото",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            val wv = webViewRef
-                            if (wv != null && wv.canGoBack()) {
-                                wv.goBack()
-                            } else {
-                                onDismiss()
-                            }
-                        }) {
-                            Icon(
-                                if (webViewRef?.canGoBack() == true) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close,
-                                contentDescription = "Закрыть"
+                            Text(
+                                if (mode == GooglePickerMode.PHOTOS) "Google Фото" else "Google Диск",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp
                             )
                         }
                     },
-                    actions = {
-                        val fileToAttach = detectedFile
-                        if (fileToAttach != null) {
-                            Button(
-                                onClick = {
-                                    onFilePicked(fileToAttach)
-                                    onDismiss()
-                                },
-                                shape = RoundedCornerShape(18.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.padding(end = 8.dp)
-                            ) {
-                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Прикрепить", fontSize = 12.sp)
-                            }
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "Закрыть")
                         }
                     }
                 )
@@ -353,7 +335,6 @@ fun GoogleDrivePickerDialog(
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
-                            webViewRef = this
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
@@ -363,36 +344,102 @@ fun GoogleDrivePickerDialog(
                             settings.databaseEnabled = true
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
                             settings.setSupportMultipleWindows(false)
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             settings.userAgentString = com.gemini.hw.core.network.GeminiWebClient.USER_AGENT
 
+                            addJavascriptInterface(object {
+                                @JavascriptInterface
+                                fun onLoaded() {
+                                    mainHandler.post {
+                                        isLoading = false
+                                        errorText = null
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun onPicked(jsonStr: String) {
+                                    Log.d("GooglePickerWV", "Picked: $jsonStr")
+                                    mainHandler.post {
+                                        try {
+                                            val obj = JSONObject(jsonStr)
+                                            val id = obj.optString("id", "")
+                                            val rawName = obj.optString("name", "")
+                                            val mime = obj.optString("mimeType", "")
+                                                .ifBlank { if (mode == GooglePickerMode.PHOTOS) "image/jpeg" else "application/octet-stream" }
+                                            val url = obj.optString("url", "")
+                                            val iconUrl = obj.optString("iconUrl", "").takeIf { it.startsWith("https://") }
+                                            val sizeBytes = obj.optLong("sizeBytes", 0L)
+                                            if (id.isNotBlank()) {
+                                                onFilePicked(
+                                                    DrivePickedFile(
+                                                        id = id,
+                                                        name = rawName.ifBlank { if (mode == GooglePickerMode.PHOTOS) "photo.jpg" else "drive_file" },
+                                                        mimeType = mime,
+                                                        url = url.ifBlank {
+                                                            if (mode == GooglePickerMode.DRIVE) "https://drive.google.com/file/d/$id/view" else ""
+                                                        },
+                                                        directImageUrl = if (mode == GooglePickerMode.PHOTOS) (url.takeIf { it.startsWith("https://") } ?: iconUrl) else iconUrl,
+                                                        source = mode,
+                                                        sizeBytes = sizeBytes
+                                                    )
+                                                )
+                                                onDismiss()
+                                            }
+                                        } catch (e: Exception) {
+                                            Log.e("GooglePickerWV", "Parse picked error: ${e.message}")
+                                        }
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun onCancelled() {
+                                    mainHandler.post { onDismiss() }
+                                }
+
+                                @JavascriptInterface
+                                fun onError(msg: String) {
+                                    Log.e("GooglePickerWV", "Picker error: $msg")
+                                    mainHandler.post {
+                                        isLoading = false
+                                        errorText = msg
+                                    }
+                                }
+                            }, "AndroidPicker")
+
                             webChromeClient = object : WebChromeClient() {
-                                override fun onReceivedTitle(view: WebView?, title: String?) {
-                                    if (!title.isNullOrBlank()) currentTitle = title
+                                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                    Log.d("GooglePickerWV", "JS[${consoleMessage?.messageLevel()}]: ${consoleMessage?.message()}")
+                                    return super.onConsoleMessage(consoleMessage)
                                 }
                             }
+
                             webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                    val u = request?.url?.toString() ?: return false
-                                    currentUrl = u
-                                    return false
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString() ?: return null
+                                    if (reqUrl.startsWith(PICKER_HOST_URL)) {
+                                        return WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            mapOf("Cache-Control" to "no-store"),
+                                            ByteArrayInputStream(pickerHtml.toByteArray(Charsets.UTF_8))
+                                        )
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
-                                    isLoading = false
-                                    if (!url.isNullOrBlank()) currentUrl = url
-                                    val t = view?.title
-                                    if (!t.isNullOrBlank()) currentTitle = t
-                                }
-
-                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                    if (!url.isNullOrBlank()) currentUrl = url
-                                    val t = view?.title
-                                    if (!t.isNullOrBlank()) currentTitle = t
+                                    Log.d("GooglePickerWV", "onPageFinished: $url")
                                 }
                             }
 
-                            loadUrl(startUrl)
+                            loadUrl("$PICKER_HOST_URL?mode=${mode.name}&u=$accountIndex")
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -404,6 +451,24 @@ fun GoogleDrivePickerDialog(
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
                     )
+                }
+
+                errorText?.let { err ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
             }
         }
