@@ -307,7 +307,7 @@ class GoogleS3StreamingSttClient(
             .addHeader("Cookie", cookie)
             .addHeader("Authorization", authHeader)
             .addHeader("X-Goog-Api-Key", apiKey)
-            .addHeader("X-Goog-AuthUser", "0")
+            .addHeader("X-Goog-AuthUser", geminiClient.getActiveAccountIndex().toString())
             .addHeader("X-Goog-Encode-Response-If-Executable", "base64")
             .addHeader("X-WebChannel-Content-Type", "application/x-protobuf")
     }

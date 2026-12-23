@@ -7,6 +7,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+data class GoogleAccount(
+    val index: Int,
+    val name: String,
+    val email: String,
+    val photoUrl: String? = null
+)
+
 open class AuthRepository(private val context: Context? = null) {
 
     private val prefs: SharedPreferences? by lazy {
@@ -23,6 +30,9 @@ open class AuthRepository(private val context: Context? = null) {
     private val _userEmail = MutableStateFlow<String?>(null)
     open val userEmail: StateFlow<String?> = _userEmail.asStateFlow()
 
+    private val _activeAccountIndex = MutableStateFlow(0)
+    open val activeAccountIndex: StateFlow<Int> = _activeAccountIndex.asStateFlow()
+
     init {
         try {
             if (!hasValidSession() && context != null) {
@@ -30,7 +40,16 @@ open class AuthRepository(private val context: Context? = null) {
             }
             _isLoggedIn.value = hasValidSession()
             _userEmail.value = prefs?.getString(KEY_USER_EMAIL, null)
+            _activeAccountIndex.value = prefs?.getInt(KEY_ACCOUNT_INDEX, 0)?.coerceAtLeast(0) ?: 0
         } catch (_: Exception) {}
+    }
+
+    open fun getActiveAccountIndex(): Int = _activeAccountIndex.value
+
+    open fun setActiveAccountIndex(index: Int) {
+        val safe = index.coerceAtLeast(0)
+        prefs?.edit()?.putInt(KEY_ACCOUNT_INDEX, safe)?.apply()
+        _activeAccountIndex.value = safe
     }
 
     open fun hasValidSession(): Boolean {
@@ -116,6 +135,7 @@ open class AuthRepository(private val context: Context? = null) {
         private const val KEY_SAPISID = "sapisid"
         private const val KEY_SNLM0E = "snlm0e_token"
         private const val KEY_USER_EMAIL = "user_email"
+        private const val KEY_ACCOUNT_INDEX = "active_account_index"
 
         @Volatile
         private var instance: AuthRepository? = null

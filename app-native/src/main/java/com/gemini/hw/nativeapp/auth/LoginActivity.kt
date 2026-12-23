@@ -99,7 +99,8 @@ class LoginActivity : ComponentActivity() {
 
         setupWebView()
 
-        webView.loadUrl(LOGIN_URL)
+        val isAddAccount = intent?.getBooleanExtra(EXTRA_ADD_ACCOUNT, false) == true
+        webView.loadUrl(if (isAddAccount) ADD_ACCOUNT_URL else LOGIN_URL)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -214,6 +215,8 @@ class LoginActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_ADD_ACCOUNT = "extra_add_account"
         const val LOGIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp"
+        const val ADD_ACCOUNT_URL = "https://accounts.google.com/AddSession?continue=https%3A%2F%2Fgemini.google.com%2Fapp"
     }
 }

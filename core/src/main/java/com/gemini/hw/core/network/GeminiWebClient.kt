@@ -40,6 +40,102 @@ class GeminiWebClient(
 
     fun getHttpClient(): OkHttpClient = client
 
+    fun getActiveAccountIndex(): Int = authRepository.getActiveAccountIndex()
+
+    private fun accountPrefix(): String = "/u/${authRepository.getActiveAccountIndex()}"
+    private fun appUrl(): String = "https://gemini.google.com${accountPrefix()}/app"
+    private fun batchExecuteUrl(): String = "https://gemini.google.com${accountPrefix()}/_/BardChatUi/data/batchexecute"
+    private fun streamGenerateUrl(): String = "https://gemini.google.com${accountPrefix()}/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
+    private fun graphqlUrl(querySig: String): String =
+        "https://gemini.google.com${accountPrefix()}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery?query_signature=$querySig"
+
+    fun resetSessionCacheForAccountSwitch() {
+        cachedSnlm0e = null
+        cachedFdrFJe = null
+        cachedBuildLabel = null
+        cachedPushId = null
+        cachedPctx = null
+        conversationContextMap.clear()
+    }
+
+    /**
+     * Fetches all signed-in Google accounts in the current cookie jar via Google's ListAccounts endpoint,
+     * falling back to Gemini's o30O0e profile RPC for the active account.
+     */
+    suspend fun fetchAccounts(): Result<List<com.gemini.hw.core.auth.GoogleAccount>> = withContext(Dispatchers.IO) {
+        try {
+            authRepository.syncFromSystemCookieManager()
+            val cookieStr = authRepository.getCookieString()
+            if (cookieStr.isBlank()) return@withContext Result.success(emptyList())
+
+            val accounts = mutableListOf<com.gemini.hw.core.auth.GoogleAccount>()
+            try {
+                val req = Request.Builder()
+                    .url("https://accounts.google.com/ListAccounts?gpsia=1&source=ogb&mo=1&origin=https%3A%2F%2Fgemini.google.com")
+                    .post(" ".toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                    .addHeader("User-Agent", USER_AGENT)
+                    .addHeader("Cookie", cookieStr)
+                    .addHeader("Origin", "https://gemini.google.com")
+                    .addHeader("Referer", "https://gemini.google.com/")
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        val start = raw.indexOf('[')
+                        if (start >= 0) {
+                            val root = JSONArray(raw.substring(start))
+                            val list = root.optJSONArray(1)
+                            if (list != null) {
+                                for (i in 0 until list.length()) {
+                                    val acc = list.optJSONArray(i) ?: continue
+                                    val name = acc.optString(2, "").takeIf { it.isNotBlank() && it != "null" } ?: ""
+                                    val email = acc.optString(3, "").takeIf { it.isNotBlank() && it != "null" } ?: continue
+                                    val photo = acc.optString(4, "").takeIf { it.startsWith("http") }
+                                    accounts.add(
+                                        com.gemini.hw.core.auth.GoogleAccount(
+                                            index = i,
+                                            name = name.ifBlank { email.substringBefore("@") },
+                                            email = email,
+                                            photoUrl = photo
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("GeminiWebClient", "ListAccounts failed: ${e.message}")
+            }
+
+            if (accounts.isEmpty()) {
+                // Fallback: fetch active account profile via o30O0e RPC
+                val o30Payload = """[["me"],[[["person.photo","person.name","person.email"]],null,[1,7]]]"""
+                val res = callBatchexecuteRPC("o30O0e", o30Payload)
+                if (res.isSuccess) {
+                    val body = res.getOrThrow()
+                    val emailMatch = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""").find(body)?.value
+                    val photoMatch = Regex("""https://lh3\.googleusercontent\.com/[^"\\]+""").find(body)?.value
+                    if (!emailMatch.isNullOrBlank()) {
+                        accounts.add(
+                            com.gemini.hw.core.auth.GoogleAccount(
+                                index = authRepository.getActiveAccountIndex(),
+                                name = emailMatch.substringBefore("@"),
+                                email = emailMatch,
+                                photoUrl = photoMatch
+                            )
+                        )
+                    }
+                }
+            }
+
+            Result.success(accounts)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     /**
      * Returns (cookieHeader, authorizationHeader, apiKey) for Google S3 Speech WebChannel.
      */
@@ -88,7 +184,7 @@ class GeminiWebClient(
             }
 
             val requestBuilder = Request.Builder()
-                .url(GEMINI_APP_URL)
+                .url(appUrl())
                 .addHeader("User-Agent", USER_AGENT)
                 .addHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .addHeader("Cookie", cookieStr)
@@ -213,7 +309,7 @@ class GeminiWebClient(
 
             val fReq = "[[[\"otAQ7b\",\"[]\",null,\"generic\"]]]"
             val postData = "f.req=" + URLEncoder.encode(fReq, "UTF-8") + "&at=" + URLEncoder.encode(at, "UTF-8")
-            val url = "$BATCH_EXECUTE_URL?rpcids=otAQ7b&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
+            val url = "${batchExecuteUrl()}?rpcids=otAQ7b&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
 
             val request = Request.Builder()
                 .url(url)
@@ -400,7 +496,7 @@ class GeminiWebClient(
 
         val bl = cachedBuildLabel ?: DEFAULT_BUILD_LABEL
         val fsid = cachedFdrFJe ?: ""
-        val url = "$STREAM_GENERATE_URL?bl=$bl&f.sid=$fsid&hl=ru&_reqid=${nextReqId()}&rt=c"
+        val url = "${streamGenerateUrl()}?bl=$bl&f.sid=$fsid&hl=ru&_reqid=${nextReqId()}&rt=c"
 
         Log.d("GeminiWebClient", "Sending StreamGenerate request, convoId=$conversationId, modelId=$modelId, thinking=$thinkingLevel, canvas=$isCanvasMode, notebookId=$notebookId")
 
@@ -473,9 +569,7 @@ class GeminiWebClient(
                                 val rawModelText = textParts?.optString(0, "") ?: ""
                                 var replyChunk = sanitizeModelText(rawModelText)
 
-                                val rawThoughts = firstCandidate?.optJSONArray(37)?.optJSONArray(0)?.optString(0, "")
-                                    ?.ifBlank { null }
-                                    ?: firstCandidate?.optJSONArray(37)?.optString(0, "")?.ifBlank { null }
+                                val rawThoughts = extractThoughts(firstCandidate)
                                 val (cleanReply, extractedThoughts) = extractToolCodeBlocks(replyChunk, rawThoughts)
                                 replyChunk = cleanReply
 
@@ -533,7 +627,7 @@ class GeminiWebClient(
             // Fetch page 1 (filter [null,null,1,null,null,null,null,null,null,1] includes both regular chats and Spark/remy_actor tasks)
             val fReq1 = "[[[\"MaZiqc\",\"[50,null,[null,null,1,null,null,null,null,null,null,1]]\",null,\"generic\"]]]"
             val postData1 = "f.req=" + URLEncoder.encode(fReq1, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
-            val url1 = "$BATCH_EXECUTE_URL?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
+            val url1 = "${batchExecuteUrl()}?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
 
             val (page1Convos, nextToken) = fetchMaZiqcPage(url1, postData1, cookie)
             allConvos.addAll(page1Convos)
@@ -543,7 +637,7 @@ class GeminiWebClient(
             if (!continuationToken.isNullOrBlank()) {
                 val fReq2 = "[[[\"MaZiqc\",\"[50,\\\"${continuationToken.replace("\"", "\\\"")}\\\",[null,null,1,null,null,null,null,null,null,1]]\",null,\"generic\"]]]"
                 val postData2 = "f.req=" + URLEncoder.encode(fReq2, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
-                val url2 = "$BATCH_EXECUTE_URL?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
+                val url2 = "${batchExecuteUrl()}?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
                 val (page2Convos, _) = fetchMaZiqcPage(url2, postData2, cookie)
                 allConvos.addAll(page2Convos)
             }
@@ -604,7 +698,7 @@ class GeminiWebClient(
             }
             val fReq = "[[[\"MaZiqc\",\"${payload.toString().replace("\"", "\\\"")}\",null,\"generic\"]]]"
             val postData = "f.req=" + URLEncoder.encode(fReq, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
-            val url = "$BATCH_EXECUTE_URL?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
+            val url = "${batchExecuteUrl()}?rpcids=MaZiqc&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
 
             Log.d("GeminiWebClient", "getNotebookConversations calling URL: $url for $targetId")
 
@@ -791,7 +885,7 @@ class GeminiWebClient(
             }
             val fReq = "[[[\"hNvQHb\",\"${innerPayload.toString().replace("\"", "\\\"")}\",null,\"generic\"]]]"
             val postData = "f.req=" + URLEncoder.encode(fReq, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
-            val url = "$BATCH_EXECUTE_URL?rpcids=hNvQHb&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
+            val url = "${batchExecuteUrl()}?rpcids=hNvQHb&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
 
             Log.d("GeminiWebClient", "getConversationMessages calling URL: $url for $conversationId")
 
@@ -923,9 +1017,7 @@ class GeminiWebClient(
                                                 val firstCand = candList.optJSONArray(0)
                                                 if (firstCand != null) {
                                                     modelChoiceId = firstCand.optString(0, "").ifBlank { null }
-                                                    modelThoughts = firstCand.optJSONArray(37)?.optJSONArray(0)?.optString(0, "")
-                                                        ?.ifBlank { null }
-                                                        ?: firstCand.optJSONArray(37)?.optString(0, "")?.ifBlank { null }
+                                                    modelThoughts = extractThoughts(firstCand)
                                                     val parts = firstCand.optJSONArray(1)
                                                     val m1 = parts?.optJSONArray(0)?.optString(0, "") ?: ""
                                                     val m2 = if (m1.isEmpty()) parts?.optString(0, "") ?: "" else m1
@@ -996,7 +1088,7 @@ class GeminiWebClient(
 
             val fReq = "[[[\"CNgdBe\",\"[3,[\\\"ru\\\"],0]\",null,\"system\"],[\"CNgdBe\",\"[2,[\\\"ru\\\"],0]\",null,\"custom\"]]]"
             val postData = "f.req=" + URLEncoder.encode(fReq, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
-            val url = "$BATCH_EXECUTE_URL?rpcids=CNgdBe&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
+            val url = "${batchExecuteUrl()}?rpcids=CNgdBe&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
 
             Log.d("GeminiWebClient", "getGems calling URL: $url")
 
@@ -1110,7 +1202,7 @@ class GeminiWebClient(
 
             // 1. Primary: NotebooksDialogContentQuery via GEMINI_WEB_GRAPHQL executeQuery
             val querySig1 = URLEncoder.encode("2//7i/6hNce8+k21vSBk6MXemEMhzGDBdQT11Mb+ykkII=", "UTF-8")
-            val url1 = "https://gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery?query_signature=$querySig1"
+            val url1 = graphqlUrl(querySig1)
             Log.d("GeminiWebClient", "getNotebooks calling GraphQL: $url1")
 
             val request1 = Request.Builder()
@@ -1137,7 +1229,7 @@ class GeminiWebClient(
             // 2. Fallback: ConversationActionsMenuNotebooksQuery
             if (notebooks.isEmpty()) {
                 val querySig2 = URLEncoder.encode("2/qS9gIrxih7jaGqabrvcI40IW6HsXmz9Jxm6ei90HrDI=", "UTF-8")
-                val url2 = "https://gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery?query_signature=$querySig2"
+                val url2 = graphqlUrl(querySig2)
                 Log.d("GeminiWebClient", "getNotebooks calling fallback GraphQL: $url2")
                 val request2 = Request.Builder()
                     .url(url2)
@@ -1378,7 +1470,7 @@ class GeminiWebClient(
 
             val fReq = "[[[\"$rpcId\",\"${innerPayloadJson.replace("\\", "\\\\").replace("\"", "\\\"")}\",null,\"generic\"]]]"
             val postData = "f.req=" + URLEncoder.encode(fReq, "UTF-8") + "&at=" + URLEncoder.encode(snlm0e, "UTF-8")
-            val url = "$BATCH_EXECUTE_URL?rpcids=$rpcId&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
+            val url = "${batchExecuteUrl()}?rpcids=$rpcId&f.sid=$fsid&bl=$bl&hl=ru&_reqid=${nextReqId()}&rt=c"
 
             Log.d("GeminiWebClient", "callBatchexecuteRPC $rpcId url: $url")
             Log.d("GeminiWebClient", "callBatchexecuteRPC $rpcId payload: $innerPayloadJson")
@@ -2064,6 +2156,48 @@ class GeminiWebClient(
                 inspectForImages(cand)
             }
             return result
+        }
+
+        /**
+         * Extracts full model thoughts from candidate[37].
+         * Combines both candidate[37][0][0] (summary) and all detailed step blocks in candidate[37][1]
+         * (including multi-step reasoning and search actions), returning the richest complete version.
+         */
+        internal fun extractThoughts(cand: JSONArray?): String? {
+            val c37 = cand?.optJSONArray(37) ?: return null
+            val summary = c37.optJSONArray(0)?.optString(0, "")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: c37.optString(0, "").takeIf { it.isNotBlank() && it != "null" && !it.startsWith("[") }
+
+            val stepsArr = c37.optJSONArray(1)
+            val stepParts = mutableListOf<String>()
+            if (stepsArr != null) {
+                for (i in 0 until stepsArr.length()) {
+                    val step = stepsArr.optJSONArray(i) ?: continue
+                    val fullStepText = step.optJSONArray(0)?.optString(0, "")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    if (fullStepText != null) {
+                        stepParts.add(fullStepText.trim())
+                    } else {
+                        val title = step.optString(5, "").takeIf { it.isNotBlank() && it != "null" }
+                            ?: step.optString(1, "").takeIf { it.isNotBlank() && it != "null" }
+                        val body = step.optString(6, "").takeIf { it.isNotBlank() && it != "null" }
+                        val combined = listOfNotNull(
+                            title?.let { "**$it**" },
+                            body
+                        ).joinToString("\n")
+                        if (combined.isNotBlank()) {
+                            stepParts.add(combined.trim())
+                        }
+                    }
+                }
+            }
+
+            val joinedSteps = stepParts.distinct().joinToString("\n\n").trim()
+            return when {
+                joinedSteps.isNotBlank() && (summary == null || joinedSteps.length >= summary.length) -> joinedSteps
+                !summary.isNullOrBlank() -> summary.trim()
+                else -> null
+            }
         }
 
         private val TOOL_CODE_BLOCK_REGEX = Regex(

@@ -227,3 +227,32 @@
   1. Обновить фильтр `MaZiqc` в `getConversations()` на `[50, null, [null, null, 1, null, null, null, null, null, null, 1]]`, парсить признак задачи (`isTask` / `isUnread`) и отображать в Drawer (с фильтром «Все / Чаты / Задачи» и синей точкой).
   2. Обновить payload `hNvQHb` до `[1], [4, 52, 12]` и поддержать подгрузку метаданных задачи (`mXV10b`) и сброс `unread_metadata` (`MUAZcd`) для нативного просмотра истории и результатов задач.
   3. Для создания новой задачи и интерактивного просмотра «Компьютер используется...» (живой удалённый браузер через `geminiweb-pa.clients6.google.com/v1/processSession`) использовать встроенный авторизованный `WebView` поверх текущей сессии `CookieManager` (кнопка/переключатель `Чат` | `Задача` и кнопка «Открыть браузер задачи» у активной задачи), чтобы не дублировать проприетарный WebChannel/WebRTC клиент вручную.
+
+
+---
+
+## 3. Полный аудит эндпоинтов и RPC из Brave (`gemini.google.com`)
+
+Снято напрямую из активной сессии Brave (`Performance API`, `WIZ_global_data` и CDP-дампы):
+
+### 3.1. Внешние сервисы и хосты
+| Хост / Эндпоинт | Назначение в Brave | Статус в нашем клиенте |
+| :--- | :--- | :--- |
+| `gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate` | Стриминг ответов модели | Реализовано |
+| `gemini.google.com/_/BardChatUi/data/batchexecute` | RPC-вызовы (чаты, история, модели, задачи, блокноты) | Реализовано (11 основных RPC) |
+| `gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery` | Список блокнотов (`listNotebooks`) | Реализовано |
+| `push.clients6.google.com/upload/` (`WIZ: h1eoVe`) | Scotty-загрузка файлов и аудио | Реализовано |
+| `speechs3proto2-pa.clients6.google.com/s3web/prod/streaming/channel` (`WIZ: VVlN6d`) | Потоковый STT в реальном времени (`beyond-a2a-recognizer`) | Реализовано (`GoogleS3StreamingSttClient`) |
+| `docs.google.com/picker/v2/home` (`WIZ: FABJ3e`) | Пикер Google Диска (и Google Фото при другом `req`) | Реализовано для Диска (`GoogleDrivePickerDialog`) |
+| `signaler-pa.clients6.google.com/punctual/multi-watch/channel` | Push-уведомления в реальном времени (синяя точка задач) | Не подключено (обновление при открытии меню) |
+| `geminiweb-pa.clients6.google.com` (`WIZ: GK6dn/HUGLxb`) | WebChannel задач (`processSession`) / новый gRPC-web | Через `TaskBrowserDialog` (WebView) |
+| `drive.google.com/viewer/main` (`WIZ: gnD3ee`) | Просмотрщик PDF/документов | Превью миниатюр из `item[7][0]` |
+
+### 3.2. Полезные `batchexecute` RPC из Brave, которых ещё нет у нас
+- **`cYRIkd`** (`["ru"]`): список подключённых расширений Workspace / MCP (`Google Keep`, `Google Drive`, `Gmail`, `Calendar`, `Tasks`, `Maps`) — раздел `@ Ещё` в меню `+`.
+- **`cCSu7`** (`[]`): каталог инструментов (`system:image-gen`, видео, музыка, Canvas, Deep Research).
+- **`o30O0e`**: профиль пользователя (`person.name`, `person.email`, `person.photo`) для шапки/меню.
+- **`z11P6b`**: сохранённые персональные инструкции и стиль письма (`match-my-writing-style`).
+- **`K4WWud`**: регион/геолокация аккаунта (`"Астана, Казахстан"`).
+- **`sJBwce`**: статус подписки Google One / AI Pro.
+- *(Служебные флаги/телеметрия/эксперименты, не нужные нативному клиенту: `Bsxleb`, `DYBcR`, `ESY5D`, `FQjvN`, `GPRiHf`, `I4z33b`, `L5adhe`, `MyzX6c`, `UQJUK`, `VxUbXb`, `aPya6c`, `jhFLFf`, `ku4Jyf`, `maGuAc`, `ozz5Z`, `uLlQxf`, `xsWV3`.)*

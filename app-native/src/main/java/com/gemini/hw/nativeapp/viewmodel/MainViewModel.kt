@@ -65,6 +65,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun moveSavedPrompt(fromIndex: Int, toIndex: Int) = savedPromptsRepo.movePrompt(fromIndex, toIndex)
 
     val isLoggedIn: StateFlow<Boolean> = authRepository.isLoggedIn
+    val activeAccountIndex: StateFlow<Int> = authRepository.activeAccountIndex
+
+    private val _accounts = MutableStateFlow<List<com.gemini.hw.core.auth.GoogleAccount>>(emptyList())
+    val accounts: StateFlow<List<com.gemini.hw.core.auth.GoogleAccount>> = _accounts.asStateFlow()
+
+    private var liveTaskSyncJob: Job? = null
 
     val gems: StateFlow<List<Gem>> = gemsAndSparkRepo.gems
     val notebooks: StateFlow<List<Notebook>> = gemsAndSparkRepo.notebooks
@@ -163,7 +169,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // 4. Sync Notebooks
             refreshNotebooks()
 
+            // 5. Fetch signed-in Google accounts (multi-account support)
+            refreshAccounts()
+
+            // 6. Start lightweight background sync for unread tasks (blue dot live updates)
+            startLiveTaskSyncLoop()
+
             _isLoading.value = false
+        }
+    }
+
+    fun refreshAccounts() {
+        viewModelScope.launch {
+            val res = client.fetchAccounts()
+            if (res.isSuccess) {
+                val list = res.getOrThrow()
+                if (list.isNotEmpty()) {
+                    _accounts.value = list
+                }
+            }
+        }
+    }
+
+    fun switchAccount(index: Int) {
+        if (index == authRepository.getActiveAccountIndex()) return
+        generationJob?.cancel()
+        authRepository.setActiveAccountIndex(index)
+        client.resetSessionCacheForAccountSwitch()
+        _currentConversationId.value = null
+        _currentNotebook.value = null
+        _messages.value = emptyList()
+        _conversations.value = emptyList()
+        loadInitialData()
+    }
+
+    private fun startLiveTaskSyncLoop() {
+        liveTaskSyncJob?.cancel()
+        liveTaskSyncJob = viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(35_000L)
+                if (authRepository.hasValidSession() && !_isLoading.value) {
+                    try {
+                        val convoResult = client.getConversations()
+                        if (convoResult.isSuccess) {
+                            _conversations.value = convoResult.getOrThrow()
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 

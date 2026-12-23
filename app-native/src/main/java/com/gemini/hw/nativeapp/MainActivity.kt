@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -101,6 +102,9 @@ fun MainScreen(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
+    val accounts by viewModel.accounts.collectAsState()
+    val activeAccountIndex by viewModel.activeAccountIndex.collectAsState()
+    var showAccountSwitcher by remember { mutableStateOf(false) }
     val conversations by viewModel.conversations.collectAsState()
     val currentConvoId by viewModel.currentConversationId.collectAsState()
     val messages by viewModel.messages.collectAsState()
@@ -210,6 +214,7 @@ fun MainScreen(
     var selectedTool by remember { mutableStateOf<String?>(null) }
     val pendingAttachments by viewModel.pendingAttachments.collectAsState()
     var showAttachmentMenu by remember { mutableStateOf(false) }
+    var googlePickerMode by remember { mutableStateOf<GooglePickerMode?>(null) }
 
     // Camera launcher
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -458,159 +463,118 @@ fun MainScreen(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(300.dp)) {
-                Spacer(modifier = Modifier.height(16.dp))
+            ModalDrawerSheet(modifier = Modifier.width(308.dp)) {
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Single-line Header: Account switcher on the left, "New chat" button on the right
+                val activeAccount = accounts.firstOrNull { it.index == activeAccountIndex }
+                    ?: accounts.firstOrNull()
+                val displayName = activeAccount?.name?.ifBlank { "Аккаунт #${activeAccountIndex + 1}" }
+                    ?: "Google Аккаунт"
+                val displayEmail = activeAccount?.email ?: "Переключить аккаунт"
+
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text("Gemini", style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                viewModel.refreshAccounts()
+                                showAccountSwitcher = true
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!activeAccount?.photoUrl.isNullOrBlank()) {
+                            coil.compose.AsyncImage(
+                                model = activeAccount?.photoUrl,
+                                contentDescription = displayName,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                            ) {
+                                Text(
+                                    text = displayName.take(1).uppercase(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = "Сменить аккаунт",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = displayEmail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.startNewChat()
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Новый чат",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Новый", fontSize = 12.sp, maxLines = 1)
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Button(
-                    onClick = {
-                        viewModel.startNewChat()
-                        coroutineScope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Новый чат")
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(4.dp))
 
+                // --- Недавние (Чаты и Задачи) Section ---
                 LazyColumn(modifier = Modifier.weight(1f)) {
-                    // --- Блокноты Section (collapsed by default for compactness) ---
                     item {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { notebooksExpanded = !notebooksExpanded }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (notebooks.isNotEmpty()) "Блокноты (${notebooks.size})" else "Блокноты",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    if (notebooksExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = if (notebooksExpanded) "Свернуть блокноты" else "Развернуть блокноты",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    coroutineScope.launch { drawerState.close() }
-                                    showCreateNotebookDialog = true
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = "Новый блокнот",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (notebooksExpanded) {
-                        item {
-                            NavigationDrawerItem(
-                                label = { Text("Новый блокнот") },
-                                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                                selected = false,
-                                onClick = {
-                                    coroutineScope.launch { drawerState.close() }
-                                    showCreateNotebookDialog = true
-                                },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                            )
-                        }
-                        if (notebooks.isNotEmpty()) {
-                            items(notebooks) { nb ->
-                                var showItemMenu by remember { mutableStateOf(false) }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
-                                    NavigationDrawerItem(
-                                        label = { Text(nb.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
-                                        badge = {
-                                            IconButton(
-                                                onClick = { showItemMenu = true },
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(Icons.Default.MoreVert, contentDescription = "Меню", modifier = Modifier.size(16.dp))
-                                            }
-                                        },
-                                        selected = currentNotebook?.id == nb.id,
-                                        onClick = {
-                                            coroutineScope.launch { drawerState.close() }
-                                            viewModel.openNotebook(nb)
-                                        }
-                                    )
-
-                                    DropdownMenu(
-                                        expanded = showItemMenu,
-                                        onDismissRequest = { showItemMenu = false }
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Переименовать") },
-                                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                            onClick = {
-                                                showItemMenu = false
-                                                notebookToRename = nb
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                            onClick = {
-                                                showItemMenu = false
-                                                notebookToDelete = nb
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            NavigationDrawerItem(
-                                label = { Text("Все блокноты") },
-                                icon = { Icon(Icons.Default.MoreVert, contentDescription = null) },
-                                selected = false,
-                                onClick = {
-                                    coroutineScope.launch { drawerState.close() }
-                                    showNotebooksDialog = true
-                                },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    // --- Недавние (Чаты и Задачи) Section ---
-                    item {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        HorizontalDivider()
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -715,6 +679,117 @@ fun MainScreen(
                     }
                 }
 
+                // --- Блокноты Section (placed BELOW chat list, right ABOVE "Мои промпты", collapsed by default) ---
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { notebooksExpanded = !notebooksExpanded }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            if (notebooks.isNotEmpty()) "Блокноты (${notebooks.size})" else "Блокноты",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            if (notebooksExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (notebooksExpanded) "Свернуть блокноты" else "Развернуть блокноты",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            coroutineScope.launch { drawerState.close() }
+                            showCreateNotebookDialog = true
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Новый блокнот",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = notebooksExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 4.dp)
+                    ) {
+                        notebooks.forEach { nb ->
+                            var showItemMenu by remember { mutableStateOf(false) }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 1.dp)) {
+                                NavigationDrawerItem(
+                                    label = { Text(nb.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    badge = {
+                                        IconButton(
+                                            onClick = { showItemMenu = true },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = "Меню", modifier = Modifier.size(16.dp))
+                                        }
+                                    },
+                                    selected = currentNotebook?.id == nb.id,
+                                    onClick = {
+                                        coroutineScope.launch { drawerState.close() }
+                                        viewModel.openNotebook(nb)
+                                    }
+                                )
+                                DropdownMenu(
+                                    expanded = showItemMenu,
+                                    onDismissRequest = { showItemMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Переименовать") },
+                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                        onClick = {
+                                            showItemMenu = false
+                                            notebookToRename = nb
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            showItemMenu = false
+                                            notebookToDelete = nb
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        NavigationDrawerItem(
+                            label = { Text("Все блокноты") },
+                            icon = { Icon(Icons.Default.MoreVert, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            selected = false,
+                            onClick = {
+                                coroutineScope.launch { drawerState.close() }
+                                showNotebooksDialog = true
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+
                 HorizontalDivider()
                 NavigationDrawerItem(
                     label = { Text(if (savedPrompts.isNotEmpty()) "Мои промпты (${savedPrompts.size})" else "Мои промпты") },
@@ -805,8 +880,20 @@ fun MainScreen(
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                             }
                         } else {
+                            val hasUnread = conversations.any { it.isUnread }
                             IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
-                                Icon(Icons.Default.Menu, contentDescription = "Меню")
+                                Box {
+                                    Icon(Icons.Default.Menu, contentDescription = "Меню")
+                                    if (hasUnread) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -1576,9 +1663,14 @@ fun MainScreen(
                         }
                     }
 
-                    QuickActionCircle(Icons.Default.PhotoLibrary, "Фото") {
+                    QuickActionCircle(Icons.Default.PhotoLibrary, "Галерея") {
                         showAttachmentMenu = false
                         galleryLauncher.launch("image/*")
+                    }
+
+                    QuickActionCircle(Icons.Default.Collections, "G.Фото") {
+                        showAttachmentMenu = false
+                        googlePickerMode = GooglePickerMode.PHOTOS
                     }
 
                     QuickActionCircle(Icons.Default.AttachFile, "Файлы") {
@@ -1588,7 +1680,7 @@ fun MainScreen(
 
                     QuickActionCircle(Icons.Default.Cloud, "Диск") {
                         showAttachmentMenu = false
-                        documentLauncher.launch(arrayOf("*/*"))
+                        googlePickerMode = GooglePickerMode.DRIVE
                     }
 
                     QuickActionCircle(Icons.Default.Star, "Промпты") {
@@ -1658,6 +1750,127 @@ fun MainScreen(
                 }
             }
         }
+    }
+
+    googlePickerMode?.let { mode ->
+        GoogleDrivePickerDialog(
+            mode = mode,
+            accountIndex = activeAccountIndex,
+            onFilePicked = { picked ->
+                val linkLine = "[${picked.name}](${picked.url})"
+                inputText = if (inputText.isBlank()) linkLine else "$inputText\n$linkLine"
+                val srcName = if (mode == GooglePickerMode.PHOTOS) "Google Фото" else "Google Диска"
+                Toast.makeText(context, "Добавлено из $srcName: ${picked.name}", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { googlePickerMode = null }
+        )
+    }
+
+    if (showAccountSwitcher) {
+        AlertDialog(
+            onDismissRequest = { showAccountSwitcher = false },
+            title = { Text("Аккаунты Google") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (accounts.isEmpty()) {
+                        Text(
+                            "Активен аккаунт /u/$activeAccountIndex",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        accounts.forEach { acc ->
+                            val isSelected = acc.index == activeAccountIndex
+                            Surface(
+                                onClick = {
+                                    showAccountSwitcher = false
+                                    coroutineScope.launch { drawerState.close() }
+                                    viewModel.switchAccount(acc.index)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!acc.photoUrl.isNullOrBlank()) {
+                                        coil.compose.AsyncImage(
+                                            model = acc.photoUrl,
+                                            contentDescription = acc.name,
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier.size(36.dp).clip(CircleShape)
+                                        )
+                                    } else {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        ) {
+                                            Text(
+                                                acc.name.take(1).uppercase(),
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            acc.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            acc.email,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = "Активен",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    TextButton(
+                        onClick = {
+                            showAccountSwitcher = false
+                            val intent = Intent(context, LoginActivity::class.java).apply {
+                                putExtra(LoginActivity.EXTRA_ADD_ACCOUNT, true)
+                            }
+                            loginLauncher.launch(intent)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Добавить аккаунт Google")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAccountSwitcher = false }) {
+                    Text("Закрыть")
+                }
+            }
+        )
     }
 
     if (showSavedPromptsDialog) {
