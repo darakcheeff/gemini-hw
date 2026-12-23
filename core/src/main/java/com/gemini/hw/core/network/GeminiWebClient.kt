@@ -1884,9 +1884,7 @@ class GeminiWebClient(
 
         internal fun sanitizeModelText(raw: String): String {
             return raw
-                .replace(Regex("""https?://googleusercontent\.com/immersive_entry_chip/\d+"""), "")
-                .replace(Regex("""https?://googleusercontent\.com/generated_video_content/\d+"""), "")
-                .replace(Regex("""https?://googleusercontent\.com/image_generation_content/\d+_\d+"""), "")
+                .replace(Regex("""https?://googleusercontent\.com/\S+"""), "")
                 .replace(Regex("""\n{3,}"""), "\n\n")
                 .trim()
         }

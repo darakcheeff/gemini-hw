@@ -43,8 +43,8 @@ class HybridVoiceCaptureManager(
         const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         const val CHUNK_SIZE_BYTES = 3200 // 100 ms at 16 kHz 16-bit mono
         const val MIN_CONSECUTIVE_SPEECH_CHUNKS = 2 // 200 ms to confirm speech start
-        const val DEFAULT_PAUSE_SILENCE_CHUNKS = 9  // 900 ms natural pause for conversational Gemini Live
-        const val WINDOW_SIZE = 30                  // 3.0 s sliding window for ambient noise floor
+        const val DEFAULT_PAUSE_SILENCE_CHUNKS = 6  // 600 ms snappy pause for conversational Gemini Live
+        const val WINDOW_SIZE = 25                  // 2.5 s sliding window for ambient noise floor
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -150,8 +150,9 @@ class HybridVoiceCaptureManager(
                 val ambientNoiseWindow = ArrayDeque<Double>(WINDOW_SIZE + 2)
                 val preSpeechRingBuffer = ArrayDeque<ByteArray>(6)
                 val currentPhraseStream = ByteArrayOutputStream(CHUNK_SIZE_BYTES * 80)
-                var currentAmbientFloor = 35.0
+                var currentAmbientFloor = 120.0
                 var speakingPeakRms = 0.0
+                var tickCounter = 0
 
                 while (isRecording.get() && isActive) {
                     val readBytes = record.read(buffer, 0, CHUNK_SIZE_BYTES)
@@ -168,7 +169,7 @@ class HybridVoiceCaptureManager(
                     }
 
                     val currentChunk = buffer.copyOf(readBytes)
-                    _audioChunkFlow.tryEmit(currentChunk)
+                    tickCounter++
                     synchronized(manualPhraseBuffer) {
                         if (manualPhraseBuffer.size() < SAMPLE_RATE * 2 * 60) {
                             manualPhraseBuffer.write(currentChunk)
@@ -186,24 +187,68 @@ class HybridVoiceCaptureManager(
                         }
                     }
 
-                    // 3. Adaptive ambient noise floor estimation (updated only during silence)
+                    // 3. Adaptive ambient noise floor estimation (updated during silence, no artificial 220 cap)
                     if (!isInConfirmedSpeech) {
                         if (ambientNoiseWindow.size >= WINDOW_SIZE) ambientNoiseWindow.removeFirst()
                         ambientNoiseWindow.addLast(rms)
                         val sortedWindow = ambientNoiseWindow.sorted()
-                        val percentileIdx = (sortedWindow.size / 6).coerceIn(0, sortedWindow.size - 1)
-                        currentAmbientFloor = sortedWindow[percentileIdx].coerceIn(20.0, 220.0)
+                        val percentileIdx = (sortedWindow.size / 3).coerceIn(0, sortedWindow.size - 1)
+                        currentAmbientFloor = sortedWindow[percentileIdx].coerceIn(30.0, 2500.0)
                     }
 
-                    val speechThreshold = maxOf(50.0, currentAmbientFloor * 1.5)
-                    val silenceThreshold = maxOf(32.0, currentAmbientFloor * 1.2)
+                    // Aggressive noise gating & pause detection
+                    val speechThreshold = maxOf(120.0, currentAmbientFloor * 2.0)
+                    val silenceThreshold = maxOf(80.0, currentAmbientFloor * 1.45)
 
-                    val isSpeechDetected = neuralSpeechStart || (rms >= speechThreshold)
-                    val isRelativeValley = isInConfirmedSpeech && (rms < speakingPeakRms * 0.50)
+                    if (tickCounter % 20 == 0) {
+                        Log.d(
+                            TAG,
+                            "VAD: rms=%.1f floor=%.1f spTh=%.1f silTh=%.1f peak=%.1f inSpeech=%b silCnt=%d neural=%b"
+                                .format(rms, currentAmbientFloor, speechThreshold, silenceThreshold, speakingPeakRms, isInConfirmedSpeech, consecutiveSilenceChunks, googleSpeechDetector != null)
+                        )
+                    }
+
+                    val isRelativeValley = isInConfirmedSpeech && speakingPeakRms > 0.0 && (rms < speakingPeakRms * 0.45)
                     val isSilenceDetected = neuralSpeechEnd || (rms < silenceThreshold) || isRelativeValley
+                    val isSpeechDetected = !neuralSpeechEnd && !isRelativeValley && (neuralSpeechStart || (rms >= speechThreshold))
 
-                    if (isSpeechDetected) {
-                        speakingPeakRms = maxOf(speakingPeakRms * 0.98, rms)
+                    // Noise-gated stream for S3: send real audio during speech, pure digital silence during pauses
+                    // so Google S3 server immediately detects END_OF_SPEECH without room hum/fan noise!
+                    if (isInConfirmedSpeech || isSpeechDetected) {
+                        _audioChunkFlow.tryEmit(currentChunk)
+                    } else {
+                        _audioChunkFlow.tryEmit(ByteArray(readBytes))
+                    }
+
+                    // Always prioritize confirmed end-of-speech / silence when already speaking!
+                    if (isInConfirmedSpeech && isSilenceDetected) {
+                        consecutiveSpeechChunks = 0
+                        consecutiveSilenceChunks++
+                        if (consecutiveSilenceChunks < pauseSilenceChunks && !neuralSpeechEnd) {
+                            currentPhraseStream.write(currentChunk)
+                        } else {
+                            // Complete utterance boundary detected
+                            isInConfirmedSpeech = false
+                            speakingPeakRms = 0.0
+                            consecutiveSilenceChunks = 0
+                            preSpeechRingBuffer.clear()
+                            _speechActiveFlow.tryEmit(false)
+                            googleSpeechDetector?.reset()
+
+                            val completedPcm = currentPhraseStream.toByteArray()
+                            currentPhraseStream.reset()
+                            synchronized(manualPhraseBuffer) { manualPhraseBuffer.reset() }
+
+                            if (completedPcm.size >= CHUNK_SIZE_BYTES * 3) {
+                                val wavFile = writePcmToWavFile(completedPcm)
+                                if (wavFile != null) {
+                                    Log.i(TAG, "VAD utterance ready: ${completedPcm.size} PCM bytes -> ${wavFile.name} (neuralEnd=$neuralSpeechEnd)")
+                                    _completedPhraseWavFlow.emit(wavFile)
+                                }
+                            }
+                        }
+                    } else if (isSpeechDetected) {
+                        speakingPeakRms = maxOf(speakingPeakRms * 0.992, rms)
                         consecutiveSpeechChunks++
                         consecutiveSilenceChunks = 0
 
@@ -216,45 +261,16 @@ class HybridVoiceCaptureManager(
                                 currentPhraseStream.reset()
                                 _speechActiveFlow.tryEmit(true)
                                 while (preSpeechRingBuffer.isNotEmpty()) {
-                                    currentPhraseStream.write(preSpeechRingBuffer.removeFirst())
+                                    val pre = preSpeechRingBuffer.removeFirst()
+                                    currentPhraseStream.write(pre)
+                                    _audioChunkFlow.tryEmit(pre)
                                 }
                             }
                         } else {
                             currentPhraseStream.write(currentChunk)
                         }
-                    } else if (isSilenceDetected) {
-                        consecutiveSpeechChunks = 0
-                        if (isInConfirmedSpeech) {
-                            consecutiveSilenceChunks++
-                            if (consecutiveSilenceChunks <= pauseSilenceChunks && !neuralSpeechEnd) {
-                                currentPhraseStream.write(currentChunk)
-                            } else {
-                                // Complete utterance boundary detected
-                                isInConfirmedSpeech = false
-                                speakingPeakRms = 0.0
-                                consecutiveSilenceChunks = 0
-                                preSpeechRingBuffer.clear()
-                                _speechActiveFlow.tryEmit(false)
-                                googleSpeechDetector?.reset()
-
-                                val completedPcm = currentPhraseStream.toByteArray()
-                                currentPhraseStream.reset()
-                                synchronized(manualPhraseBuffer) { manualPhraseBuffer.reset() }
-
-                                if (completedPcm.size >= CHUNK_SIZE_BYTES * 3) {
-                                    val wavFile = writePcmToWavFile(completedPcm)
-                                    if (wavFile != null) {
-                                        Log.i(TAG, "VAD utterance ready: ${completedPcm.size} PCM bytes -> ${wavFile.name} (neuralEnd=$neuralSpeechEnd)")
-                                        _completedPhraseWavFlow.emit(wavFile)
-                                    }
-                                }
-                            }
-                        } else {
-                            if (preSpeechRingBuffer.size >= 5) preSpeechRingBuffer.removeFirst()
-                            preSpeechRingBuffer.addLast(currentChunk)
-                        }
                     } else {
-                        // Hysteresis zone
+                        // Silence before speech or hysteresis zone
                         consecutiveSpeechChunks = 0
                         if (isInConfirmedSpeech) {
                             currentPhraseStream.write(currentChunk)

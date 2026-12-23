@@ -43,11 +43,14 @@ class GoogleS3StreamingSttClient(
     private val isEndSent = AtomicBoolean(false)
     private val ridCounter = AtomicInteger(Random.nextInt(10000, 80000))
     private val ofsCounter = AtomicInteger(0)
+    private val lastAid = AtomicInteger(0)
 
     private var sessionJob: Job? = null
     private var readerCall: okhttp3.Call? = null
     private var audioQueue: Channel<ByteArray>? = null
     private var lastRecognizedText: String = ""
+
+    private class S3SessionExpiredException : Exception("S3 SID expired (HTTP 400)")
 
     fun startSession(
         language: String = "ru",
@@ -72,122 +75,152 @@ class GoogleS3StreamingSttClient(
         audioQueue = queue
 
         sessionJob = CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
-            var gsessionid = ""
-            var sid = ""
             var finalDelivered = false
 
-            try {
-                // 1. Handshake POST count=0
-                val hsUrl = "$BASE_URL?VER=8&RID=${ridCounter.incrementAndGet()}&CVER=22&X-HTTP-Session-Id=gsessionid&zx=${randomZx()}&t=1"
-                val hsReq = buildBaseRequest(hsUrl, cookie, authHeader, apiKey)
-                    .post("count=0".toRequestBody("application/x-www-form-urlencoded".toMediaType()))
-                    .build()
+            // Loop allows seamless auto-reconnect if Google closes an idle S3 SID (HTTP 400) before user speaks
+            while (isRunning.get() && !finalDelivered) {
+                var gsessionid = ""
+                var sid = ""
+                isEndSent.set(false)
+                ofsCounter.set(0)
+                lastAid.set(0)
 
-                streamClient.newCall(hsReq).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw Exception("S3 handshake HTTP ${resp.code}")
+                try {
+                    // 1. Handshake POST count=0
+                    val hsUrl = "$BASE_URL?VER=8&RID=${ridCounter.incrementAndGet()}&CVER=22&X-HTTP-Session-Id=gsessionid&zx=${randomZx()}&t=1"
+                    val hsReq = buildBaseRequest(hsUrl, cookie, authHeader, apiKey)
+                        .post("count=0".toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                        .build()
+
+                    streamClient.newCall(hsReq).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw Exception("S3 handshake HTTP ${resp.code}")
+                        }
+                        gsessionid = resp.header("X-HTTP-Session-Id").orEmpty()
+                        val body = resp.body?.string().orEmpty()
+                        sid = extractSid(body) ?: throw Exception("S3 SID not found")
+                        Log.d(TAG, "S3 handshake OK, sid=${sid.take(8)}...")
                     }
-                    gsessionid = resp.header("X-HTTP-Session-Id").orEmpty()
-                    val body = resp.body?.string().orEmpty()
-                    sid = extractSid(body) ?: throw Exception("S3 SID not found")
-                }
 
-                // 2. Start GET RPC reader coroutine
-                val readerJob = launch(Dispatchers.IO) {
-                    val rpcUrl = "$BASE_URL?gsessionid=${enc(gsessionid)}&VER=8&RID=rpc&SID=${enc(sid)}&AID=0&CI=0&TYPE=xmlhttp&zx=${randomZx()}&t=1"
-                    val rpcReq = buildBaseRequest(rpcUrl, cookie, authHeader, apiKey).get().build()
-                    val call = streamClient.newCall(rpcReq)
-                    readerCall = call
-                    try {
-                        call.execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                if (isRunning.get()) onError("S3 stream HTTP ${resp.code}")
-                                return@use
-                            }
-                            val source = resp.body?.source() ?: return@use
-                            while (isActive && !source.exhausted()) {
-                                val line = source.readUtf8Line() ?: break
-                                if (line.contains("ACCESS_DENIED") || line.contains("PERMISSION_DENIED")) {
-                                    if (isRunning.get()) onError("S3 доступ запрещён (403)")
-                                    break
+                    // 2. Start GET RPC reader coroutine
+                    val readerJob = launch(Dispatchers.IO) {
+                        val rpcUrl = "$BASE_URL?gsessionid=${enc(gsessionid)}&VER=8&RID=rpc&SID=${enc(sid)}&AID=0&CI=0&TYPE=xmlhttp&zx=${randomZx()}&t=1"
+                        val rpcReq = buildBaseRequest(rpcUrl, cookie, authHeader, apiKey).get().build()
+                        val call = streamClient.newCall(rpcReq)
+                        readerCall = call
+                        try {
+                            call.execute().use { resp ->
+                                if (!resp.isSuccessful) {
+                                    if (isRunning.get()) onError("S3 stream HTTP ${resp.code}")
+                                    return@use
                                 }
-                                for (match in S3_FRAME_REGEX.findAll(line)) {
-                                    val b64 = match.groupValues[2]
-                                    val raw = try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { continue }
-                                    val parsed = parseS3Response(raw)
-                                    if (parsed.transcript.isNotBlank()) {
-                                        lastRecognizedText = parsed.transcript
-                                        if (parsed.isFinal && !finalDelivered) {
-                                            finalDelivered = true
-                                            withContext(Dispatchers.Main) { onFinalResult(parsed.transcript) }
-                                        } else if (!finalDelivered) {
-                                            withContext(Dispatchers.Main) { onPartialResult(parsed.transcript) }
+                                val source = resp.body?.source() ?: return@use
+                                while (isActive && !source.exhausted()) {
+                                    val line = source.readUtf8Line() ?: break
+                                    if (line.contains("ACCESS_DENIED") || line.contains("PERMISSION_DENIED")) {
+                                        if (isRunning.get()) onError("S3 доступ запрещён (403)")
+                                        break
+                                    }
+                                    for (match in S3_FRAME_REGEX.findAll(line)) {
+                                        match.groupValues[1].toIntOrNull()?.let { lastAid.set(it) }
+                                        val b64 = match.groupValues[2]
+                                        val raw = try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { continue }
+                                        val parsed = parseS3Response(raw)
+                                        if (parsed.transcript.isNotBlank()) {
+                                            lastRecognizedText = parsed.transcript
+                                            if (parsed.isFinal && !finalDelivered) {
+                                                Log.d(TAG, "S3 FINAL: ${parsed.transcript}")
+                                                finalDelivered = true
+                                                withContext(Dispatchers.Main) { onFinalResult(parsed.transcript) }
+                                            } else if (!finalDelivered) {
+                                                Log.d(TAG, "S3 PARTIAL: ${parsed.transcript}")
+                                                withContext(Dispatchers.Main) { onPartialResult(parsed.transcript) }
+                                            }
+                                        }
+                                        if (parsed.isEndOfSpeech) {
+                                            Log.d(TAG, "S3 END_OF_SPEECH received")
+                                            withContext(Dispatchers.Main) { onEndOfSpeech() }
+                                            sendEndMarker(gsessionid, sid, cookie, authHeader, apiKey)
+                                        }
+                                        if (parsed.isDone) {
+                                            if (!finalDelivered && lastRecognizedText.isNotBlank()) {
+                                                finalDelivered = true
+                                                withContext(Dispatchers.Main) { onFinalResult(lastRecognizedText) }
+                                            }
+                                            return@use
                                         }
                                     }
-                                    if (parsed.isEndOfSpeech) {
-                                        withContext(Dispatchers.Main) { onEndOfSpeech() }
-                                        // Send end-of-data so server flushes final transcript immediately
-                                        sendEndMarker(gsessionid, sid, cookie, authHeader, apiKey)
-                                    }
-                                    if (parsed.isDone) {
-                                        if (!finalDelivered && lastRecognizedText.isNotBlank()) {
-                                            finalDelivered = true
-                                            withContext(Dispatchers.Main) { onFinalResult(lastRecognizedText) }
-                                        }
-                                        return@use
-                                    }
                                 }
                             }
-                        }
-                    } catch (e: Exception) {
-                        if (isRunning.get() && !finalDelivered && e !is CancellationException) {
-                            Log.w(TAG, "S3 reader ended: ${e.message}")
+                        } catch (e: Exception) {
+                            if (isRunning.get() && !finalDelivered && e !is CancellationException) {
+                                Log.w(TAG, "S3 reader ended: ${e.message}")
+                            }
                         }
                     }
-                }
 
-                // 3. Send Init protobuf (LINEAR16 16 kHz mono)
-                val initPb = buildInitRequest(language)
-                sendPostBatch(gsessionid, sid, cookie, authHeader, apiKey, listOf(initPb))
+                    // 3. Send Init protobuf (LINEAR16 16 kHz mono)
+                    val initPb = buildInitRequest(language)
+                    sendPostBatch(gsessionid, sid, cookie, authHeader, apiKey, listOf(initPb))
 
-                // 4. Stream queued PCM chunks (batch ~300ms for low overhead)
-                val batchBuf = ByteArrayOutputStream(9600)
-                for (chunk in queue) {
-                    if (!isRunning.get()) break
-                    batchBuf.write(chunk)
-                    if (batchBuf.size() >= 6400) { // 200 ms of 16 kHz 16-bit mono
+                    // 4. Stream queued PCM chunks (batch ~200ms for low overhead)
+                    val batchBuf = ByteArrayOutputStream(9600)
+                    for (chunk in queue) {
+                        if (!isRunning.get() || finalDelivered) break
+                        batchBuf.write(chunk)
+                        if (batchBuf.size() >= 6400) {
+                            val audioPb = buildAudioChunkRequest(batchBuf.toByteArray())
+                            batchBuf.reset()
+                            sendPostBatch(gsessionid, sid, cookie, authHeader, apiKey, listOf(audioPb))
+                        }
+                    }
+                    if (!finalDelivered && batchBuf.size() > 0) {
                         val audioPb = buildAudioChunkRequest(batchBuf.toByteArray())
-                        batchBuf.reset()
                         sendPostBatch(gsessionid, sid, cookie, authHeader, apiKey, listOf(audioPb))
                     }
-                }
-                if (batchBuf.size() > 0) {
-                    val audioPb = buildAudioChunkRequest(batchBuf.toByteArray())
-                    sendPostBatch(gsessionid, sid, cookie, authHeader, apiKey, listOf(audioPb))
-                }
 
-                // 5. Send end-of-data marker & wait briefly for final response
-                sendEndMarker(gsessionid, sid, cookie, authHeader, apiKey)
-                withTimeoutOrNull(4000L) { readerJob.join() }
+                    // 5. Send end-of-data marker & wait briefly for final response
+                    if (!finalDelivered) {
+                        sendEndMarker(gsessionid, sid, cookie, authHeader, apiKey)
+                        withTimeoutOrNull(4000L) { readerJob.join() }
+                    }
+                    readerJob.cancel()
 
-                if (!finalDelivered) {
-                    if (lastRecognizedText.isNotBlank()) {
+                    if (!finalDelivered) {
+                        if (lastRecognizedText.isNotBlank()) {
+                            finalDelivered = true
+                            withContext(Dispatchers.Main) { onFinalResult(lastRecognizedText) }
+                        } else if (isRunning.get()) {
+                            withContext(Dispatchers.Main) { onError("Речь не распознана") }
+                        }
+                    }
+                    break
+                } catch (e: S3SessionExpiredException) {
+                    readerCall?.cancel()
+                    readerCall = null
+                    if (lastRecognizedText.isNotBlank() && !finalDelivered) {
                         finalDelivered = true
                         withContext(Dispatchers.Main) { onFinalResult(lastRecognizedText) }
+                        break
                     } else if (isRunning.get()) {
-                        withContext(Dispatchers.Main) { onError("Речь не распознана") }
+                        Log.i(TAG, "S3 idle SID expired before speech; reconnecting cleanly...")
+                        delay(150)
+                        continue
+                    } else {
+                        break
                     }
+                } catch (e: Exception) {
+                    if (e !is CancellationException && isRunning.get()) {
+                        Log.e(TAG, "S3 session error: ${e.message}", e)
+                        withContext(Dispatchers.Main) { onError("S3: ${e.message ?: "ошибка соединения"}") }
+                    }
+                    break
+                } finally {
+                    readerCall?.cancel()
+                    readerCall = null
                 }
-            } catch (e: Exception) {
-                if (e !is CancellationException && isRunning.get()) {
-                    Log.e(TAG, "S3 session error: ${e.message}", e)
-                    withContext(Dispatchers.Main) { onError("S3: ${e.message ?: "ошибка соединения"}") }
-                }
-            } finally {
-                isRunning.set(false)
-                readerCall?.cancel()
-                readerCall = null
             }
+            isRunning.set(false)
         }
         return true
     }
@@ -240,7 +273,7 @@ class GoogleS3StreamingSttClient(
         payloads: List<ByteArray>
     ) {
         val ofs = ofsCounter.getAndAdd(payloads.size)
-        val url = "$BASE_URL?VER=8&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=0&zx=${randomZx()}&t=1"
+        val url = "$BASE_URL?VER=8&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=${lastAid.get()}&zx=${randomZx()}&t=1"
         val sb = StringBuilder("count=${payloads.size}&ofs=$ofs")
         payloads.forEachIndexed { idx, bytes ->
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -250,6 +283,9 @@ class GoogleS3StreamingSttClient(
             .post(sb.toString().toRequestBody("application/x-www-form-urlencoded".toMediaType()))
             .build()
         streamClient.newCall(req).execute().use { resp ->
+            if (resp.code == 400) {
+                throw S3SessionExpiredException()
+            }
             if (!resp.isSuccessful) {
                 throw Exception("S3 POST HTTP ${resp.code}")
             }

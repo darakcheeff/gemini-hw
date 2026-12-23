@@ -718,12 +718,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isTranscribing = MutableStateFlow(false)
     private val liveUserTranscriptions = mutableListOf<String>()
 
-    fun transcribeVoiceAudio(file: java.io.File, onResult: (String) -> Unit, onError: (String) -> Unit) {
+    fun transcribeVoiceAudio(
+        file: java.io.File,
+        mimeType: String = "audio/mp4",
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
         viewModelScope.launch {
             isTranscribing.value = true
             try {
                 val bytes = file.readBytes()
-                val result = client.transcribeAudio(bytes, "audio/mp4")
+                val result = client.transcribeAudio(bytes, mimeType)
                 isTranscribing.value = false
                 if (result.isSuccess) {
                     onResult(result.getOrNull() ?: "")

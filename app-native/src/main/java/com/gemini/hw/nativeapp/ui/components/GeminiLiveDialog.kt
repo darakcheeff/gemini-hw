@@ -1,6 +1,7 @@
 package com.gemini.hw.nativeapp.ui.components
 
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,9 +19,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -30,6 +33,7 @@ import com.gemini.hw.nativeapp.audio.TtsManager
 import com.gemini.hw.nativeapp.audio.VoiceInputManager
 import com.gemini.hw.nativeapp.audio.VoiceRecognitionMode
 import com.gemini.hw.nativeapp.viewmodel.MainViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -57,11 +61,16 @@ fun GeminiLiveDialog(
     var geminiResponseText by remember { mutableStateOf("") }
     var currentAmplitude by remember { mutableFloatStateOf(0f) }
     var listenCycleKey by remember { mutableIntStateOf(0) }
+    var isSpritzMode by remember { mutableStateOf(false) }
+
+    val ttsSpokenText by ttsManager.spokenText.collectAsState()
+    val ttsSpokenRange by ttsManager.spokenRange.collectAsState()
+    val ttsSpeakingId by ttsManager.speakingMessageId.collectAsState()
 
     val captureManager = remember(vadPauseMs) {
         HybridVoiceCaptureManager(
             context = context,
-            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(5, 18)
+            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(4, 15)
         )
     }
     val s3Client = remember { viewModel.createS3StreamingClient() }
@@ -290,7 +299,10 @@ fun GeminiLiveDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(
                             Icons.Default.AutoAwesome,
                             contentDescription = null,
@@ -298,11 +310,12 @@ fun GeminiLiveDialog(
                             modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Gemini Live",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                             Text(
                                 text = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
@@ -312,10 +325,14 @@ fun GeminiLiveDialog(
                                     "Локальный VAD • $neural (${vadPauseMs} мс)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(
@@ -336,7 +353,8 @@ fun GeminiLiveDialog(
                             label = {
                                 Text(
                                     if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) "S3" else "VAD",
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1
                                 )
                             }
                         )
@@ -354,16 +372,73 @@ fun GeminiLiveDialog(
                     }
                 }
 
-                // Center Pulsing Orb & Status
+                // Center Pulsing Orb & Status (shrinks & moves up when Gemini is speaking so text gets full space)
+                val isShowingAnswer = liveState == LiveState.SPEAKING && geminiResponseText.isNotBlank()
+                val orbSize by animateDpAsState(
+                    targetValue = if (isShowingAnswer) 76.dp else 176.dp,
+                    animationSpec = tween(300),
+                    label = "orbSize"
+                )
+                val iconSize by animateDpAsState(
+                    targetValue = if (isShowingAnswer) 30.dp else 60.dp,
+                    animationSpec = tween(300),
+                    label = "iconSize"
+                )
+
+                val cleanDisplayResponse = remember(geminiResponseText) {
+                    geminiResponseText
+                        .replace(Regex("""[*_`#]+"""), "")
+                        .replace(Regex("""\n{3,}"""), "\n\n")
+                        .trim()
+                }
+                val responseScrollState = rememberScrollState()
+
+                // Fallback word index when a device's TTS engine doesn't fire onRangeStart
+                val responseWords = remember(cleanDisplayResponse) {
+                    cleanDisplayResponse.split(Regex("""\s+""")).filter { it.isNotBlank() }
+                }
+                var fallbackWordIdx by remember(cleanDisplayResponse) { mutableIntStateOf(0) }
+
+                LaunchedEffect(isShowingAnswer, ttsSpeakingId, ttsSpokenRange, cleanDisplayResponse) {
+                    if (!isShowingAnswer) {
+                        fallbackWordIdx = 0
+                        return@LaunchedEffect
+                    }
+                    // If TTS fires real-time onRangeStart, scroll proportionally to spoken character offset
+                    val range = ttsSpokenRange
+                    if (range != null && ttsSpokenText.isNotEmpty()) {
+                        val progress = (range.first.toFloat() / ttsSpokenText.length.toFloat()).coerceIn(0f, 1f)
+                        if (responseScrollState.maxValue > 0) {
+                            responseScrollState.animateScrollTo((responseScrollState.maxValue * progress).toInt())
+                        }
+                    } else if (ttsSpeakingId != null && responseWords.isNotEmpty()) {
+                        // Smooth cadence fallback (~240 WPM ~ 250ms/word) when TTS doesn't report range
+                        while (fallbackWordIdx < responseWords.lastIndex && ttsSpokenRange == null && ttsSpeakingId != null) {
+                            delay(250)
+                            fallbackWordIdx++
+                            val progress = (fallbackWordIdx.toFloat() / responseWords.size.toFloat()).coerceIn(0f, 1f)
+                            if (responseScrollState.maxValue > 0) {
+                                responseScrollState.animateScrollTo((responseScrollState.maxValue * progress).toInt())
+                            }
+                        }
+                    } else if (responseScrollState.maxValue > 0) {
+                        // While streaming text before TTS starts, follow the bottom
+                        responseScrollState.animateScrollTo(responseScrollState.maxValue)
+                    }
+                }
+
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = if (isShowingAnswer) Arrangement.Top else Arrangement.Center
                 ) {
                     val orbScale = when (liveState) {
                         LiveState.LISTENING -> (1f + currentAmplitude * 0.4f) * idlePulse
                         LiveState.THINKING -> idlePulse * 0.95f
-                        LiveState.SPEAKING -> 1.08f * idlePulse
+                        LiveState.SPEAKING -> 1.04f * idlePulse
                     }
 
                     val gradientColors = when (liveState) {
@@ -384,7 +459,7 @@ fun GeminiLiveDialog(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(190.dp)
+                            .size(orbSize)
                             .scale(orbScale)
                             .clip(CircleShape)
                             .background(Brush.radialGradient(gradientColors))
@@ -402,51 +477,123 @@ fun GeminiLiveDialog(
                             },
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(64.dp)
+                            modifier = Modifier.size(iconSize)
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(32.dp))
+                    Spacer(modifier = Modifier.height(if (isShowingAnswer) 10.dp else 24.dp))
 
-                    Text(
-                        text = when (liveState) {
-                            LiveState.LISTENING -> "Слушаю вас..."
-                            LiveState.THINKING -> "Gemini думает..."
-                            LiveState.SPEAKING -> "Gemini говорит..."
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth(0.9f)
-                            .heightIn(max = 180.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        ),
-                        shape = RoundedCornerShape(16.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
+                        Text(
+                            text = when (liveState) {
+                                LiveState.LISTENING -> "Слушаю вас..."
+                                LiveState.THINKING -> "Gemini думает..."
+                                LiveState.SPEAKING -> "Gemini говорит..."
+                            },
+                            style = if (isShowingAnswer) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = if (isShowingAnswer) TextAlign.Start else TextAlign.Center,
+                            modifier = if (isShowingAnswer) Modifier.weight(1f) else Modifier.fillMaxWidth()
+                        )
+                        if (isShowingAnswer) {
+                            FilterChip(
+                                selected = isSpritzMode,
+                                onClick = { isSpritzMode = !isSpritzMode },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Speed,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("Spritz", fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (isShowingAnswer && isSpritzMode) {
+                        // Spritz RSVP single-word display with ORP letter & red triangle underneath
+                        val currentWord = remember(ttsSpokenRange, ttsSpokenText, fallbackWordIdx, responseWords) {
+                            val r = ttsSpokenRange
+                            if (r != null && r.first >= 0 && r.last < ttsSpokenText.length) {
+                                ttsSpokenText.substring(r.first, r.last + 1).trim()
+                            } else {
+                                responseWords.getOrElse(fallbackWordIdx.coerceIn(0, (responseWords.size - 1).coerceAtLeast(0))) { "" }
+                            }
+                        }
+                        Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp)
-                                .verticalScroll(rememberScrollState()),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .weight(1f),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            shape = RoundedCornerShape(16.dp)
                         ) {
-                            Text(
-                                text = if (liveState == LiveState.SPEAKING && geminiResponseText.isNotBlank()) {
-                                    geminiResponseText
-                                } else {
-                                    userSubtitle
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.onSurface
+                            SpritzWordView(
+                                word = currentWord,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp)
                             )
+                        }
+                    } else if (isShowingAnswer) {
+                        // Wide, left-aligned, auto-scrolling response card
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(16.dp)
+                                    .verticalScroll(responseScrollState)
+                            ) {
+                                Text(
+                                    text = cleanDisplayResponse,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    lineHeight = 24.sp,
+                                    textAlign = TextAlign.Start,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    } else {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 160.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            ),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = userSubtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -503,5 +650,97 @@ fun GeminiLiveDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * Spritz-style RSVP (Rapid Serial Visual Presentation) single-word display:
+ * Locks the Optimal Recognition Point (ORP) letter in red directly above a red upward triangle.
+ */
+@Composable
+private fun SpritzWordView(
+    word: String,
+    modifier: Modifier = Modifier
+) {
+    val clean = word.trim()
+    val orpIndex = when {
+        clean.length <= 1 -> 0
+        clean.length <= 5 -> 1
+        clean.length <= 9 -> 2
+        clean.length <= 13 -> 3
+        else -> 4
+    }.coerceIn(0, (clean.length - 1).coerceAtLeast(0))
+
+    val prefix = if (clean.isNotEmpty()) clean.substring(0, orpIndex) else ""
+    val focusChar = if (clean.isNotEmpty()) clean[orpIndex].toString() else ""
+    val suffix = if (clean.length > orpIndex + 1) clean.substring(orpIndex + 1) else ""
+    val accentRed = Color(0xFFE53935)
+    val guideColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Top guide line
+        HorizontalDivider(color = guideColor, thickness = 1.dp)
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Word row locked on ORP letter (40% left / center ORP / 60% right)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = prefix,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = focusChar,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accentRed,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = suffix,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Start,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.weight(1.45f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Red upward focus triangle directly below ORP letter
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Spacer(modifier = Modifier.weight(1f))
+            Canvas(modifier = Modifier.size(width = 16.dp, height = 10.dp)) {
+                val path = Path().apply {
+                    moveTo(size.width / 2f, 0f)
+                    lineTo(size.width, size.height)
+                    lineTo(0f, size.height)
+                    close()
+                }
+                drawPath(path = path, color = accentRed)
+            }
+            Spacer(modifier = Modifier.weight(1.45f))
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        // Bottom guide line
+        HorizontalDivider(color = guideColor, thickness = 1.dp)
     }
 }

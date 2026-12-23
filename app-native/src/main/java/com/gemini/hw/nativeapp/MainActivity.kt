@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,6 +39,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -155,6 +157,7 @@ fun MainScreen(
     }
 
     var inputText by remember { mutableStateOf("") }
+    var isInputFocused by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
@@ -1182,20 +1185,20 @@ fun MainScreen(
                             }
                         }
 
+                        val showVoiceButtons = (!isInputFocused && inputText.isBlank()) || isVoiceListening
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(
-                                onClick = {
-                                    showAttachmentMenu = true
-                                },
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    .clickable { showAttachmentMenu = true }
                             ) {
                                 Icon(
                                     Icons.Default.Add,
@@ -1205,7 +1208,7 @@ fun MainScreen(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
 
                             OutlinedTextField(
                                 value = inputText,
@@ -1217,12 +1220,14 @@ fun MainScreen(
                                             isTranscribing -> "Распознавание речи..."
                                             else -> "Спросить Gemini"
                                         },
-                                        fontSize = 14.sp
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(24.dp)),
+                                    .onFocusChanged { isInputFocused = it.isFocused },
                                 maxLines = 4,
                                 shape = RoundedCornerShape(24.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -1231,139 +1236,168 @@ fun MainScreen(
                                 )
                             )
 
-                            Spacer(modifier = Modifier.width(4.dp))
+                            AnimatedVisibility(visible = showVoiceButtons) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Spacer(modifier = Modifier.width(6.dp))
 
-                            IconButton(
-                                onClick = {
-                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        if (isVoiceListening) {
-                                            isVoiceListening = false
-                                            if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
-                                                dictationS3.finishAudioInput()
-                                                dictationJob?.cancel()
-                                                dictationCapture.stopCapture()
-                                            } else {
-                                                val audioFile = voiceInputManager.stopRecording()
-                                                if (audioFile != null) {
-                                                    viewModel.transcribeVoiceAudio(
-                                                        file = audioFile,
-                                                        onResult = { recognized ->
-                                                            if (recognized.isNotBlank()) {
-                                                                inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isVoiceListening) MaterialTheme.colorScheme.error
+                                                else MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                            .clickable {
+                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                    if (isVoiceListening) {
+                                                        isVoiceListening = false
+                                                        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
+                                                            dictationS3.finishAudioInput()
+                                                            dictationJob?.cancel()
+                                                            dictationCapture.stopCapture()
+                                                        } else if (dictationCapture.isActiveCapture) {
+                                                            dictationJob?.cancel()
+                                                            val wavFile = dictationCapture.stopAndFlushWav()
+                                                            if (wavFile != null) {
+                                                                viewModel.transcribeVoiceAudio(
+                                                                    file = wavFile,
+                                                                    mimeType = "audio/wav",
+                                                                    onResult = { recognized ->
+                                                                        if (recognized.isNotBlank()) {
+                                                                            inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
+                                                                        }
+                                                                    },
+                                                                    onError = { err ->
+                                                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                )
                                                             }
-                                                        },
-                                                        onError = { err ->
-                                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                        } else {
+                                                            val audioFile = voiceInputManager.stopRecording()
+                                                            if (audioFile != null) {
+                                                                viewModel.transcribeVoiceAudio(
+                                                                    file = audioFile,
+                                                                    onResult = { recognized ->
+                                                                        if (recognized.isNotBlank()) {
+                                                                            inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
+                                                                        }
+                                                                    },
+                                                                    onError = { err ->
+                                                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                )
+                                                            }
                                                         }
-                                                    )
-                                                }
-                                            }
-                                        } else if (!isTranscribing) {
-                                            if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
-                                                dictationBaseText = inputText.trim()
-                                                val s3Ok = dictationS3.startSession(
-                                                    language = "ru",
-                                                    onPartialResult = { partial ->
-                                                        inputText = if (dictationBaseText.isBlank()) partial else "$dictationBaseText $partial"
-                                                    },
-                                                    onFinalResult = { finalText ->
-                                                        inputText = if (dictationBaseText.isBlank()) finalText else "$dictationBaseText $finalText"
-                                                        isVoiceListening = false
-                                                        dictationJob?.cancel()
-                                                        dictationCapture.stopCapture()
-                                                    },
-                                                    onEndOfSpeech = {
-                                                        dictationS3.finishAudioInput()
-                                                    },
-                                                    onError = { err ->
-                                                        isVoiceListening = false
-                                                        dictationJob?.cancel()
-                                                        dictationCapture.stopCapture()
-                                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                                    }
-                                                )
-                                                if (s3Ok && dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
-                                                    isVoiceListening = true
-                                                    dictationJob = coroutineScope.launch {
-                                                        dictationCapture.audioChunkFlow.collect { pcm ->
-                                                            dictationS3.sendPcmChunk(pcm)
+                                                    } else if (!isTranscribing) {
+                                                        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                                            dictationBaseText = inputText.trim()
+                                                            val s3Ok = dictationS3.startSession(
+                                                                language = "ru",
+                                                                onPartialResult = { partial ->
+                                                                    inputText = if (dictationBaseText.isBlank()) partial else "$dictationBaseText $partial"
+                                                                },
+                                                                onFinalResult = { finalText ->
+                                                                    inputText = if (dictationBaseText.isBlank()) finalText else "$dictationBaseText $finalText"
+                                                                    isVoiceListening = false
+                                                                    dictationJob?.cancel()
+                                                                    dictationCapture.stopCapture()
+                                                                },
+                                                                onEndOfSpeech = {
+                                                                    dictationS3.finishAudioInput()
+                                                                },
+                                                                onError = { err ->
+                                                                    isVoiceListening = false
+                                                                    dictationJob?.cancel()
+                                                                    dictationCapture.stopCapture()
+                                                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            )
+                                                            if (s3Ok && dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
+                                                                isVoiceListening = true
+                                                                dictationJob = coroutineScope.launch {
+                                                                    dictationCapture.audioChunkFlow.collect { pcm ->
+                                                                        dictationS3.sendPcmChunk(pcm)
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                dictationS3.stopSession(sendEnd = false)
+                                                                val started = voiceInputManager.startRecording { err ->
+                                                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                                if (started) isVoiceListening = true
+                                                            }
+                                                        } else {
+                                                            // Local VAD mode: auto-stop on natural speech pause via GoogleEndpointer!
+                                                            if (dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
+                                                                isVoiceListening = true
+                                                                dictationJob = coroutineScope.launch {
+                                                                    dictationCapture.completedPhraseWavFlow.collect { wavFile ->
+                                                                        isVoiceListening = false
+                                                                        dictationCapture.stopCapture()
+                                                                        viewModel.transcribeVoiceAudio(
+                                                                            file = wavFile,
+                                                                            mimeType = "audio/wav",
+                                                                            onResult = { recognized ->
+                                                                                if (recognized.isNotBlank()) {
+                                                                                    inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
+                                                                                }
+                                                                            },
+                                                                            onError = { err ->
+                                                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                                            }
+                                                                        )
+                                                                        dictationJob?.cancel()
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 } else {
-                                                    dictationS3.stopSession(sendEnd = false)
-                                                    val started = voiceInputManager.startRecording { err ->
-                                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                                    }
-                                                    if (started) isVoiceListening = true
-                                                }
-                                            } else {
-                                                val started = voiceInputManager.startRecording { err ->
-                                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                                }
-                                                if (started) {
-                                                    isVoiceListening = true
+                                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                                 }
                                             }
-                                        }
-                                    } else {
-                                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    ) {
+                                        Icon(
+                                            if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
+                                            contentDescription = "Голосовой ввод",
+                                            tint = if (isVoiceListening) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
-                                },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isVoiceListening) MaterialTheme.colorScheme.error
-                                        else MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                            ) {
-                                Icon(
-                                    if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
-                                    contentDescription = "Голосовой ввод",
-                                    tint = if (isVoiceListening) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
+
+                                    Spacer(modifier = Modifier.width(6.dp))
+
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .clickable {
+                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                    showLiveDialog = true
+                                                } else {
+                                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.GraphicEq,
+                                            contentDescription = "Gemini Live",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
 
-                            Spacer(modifier = Modifier.width(4.dp))
-
-                            IconButton(
-                                onClick = {
-                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        showLiveDialog = true
-                                    } else {
-                                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            ) {
-                                Icon(
-                                    Icons.Default.GraphicEq,
-                                    contentDescription = "Gemini Live",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
 
                             val canSend = inputText.isNotBlank() || pendingAttachments.isNotEmpty()
-                            IconButton(
-                                onClick = {
-                                    if (isLoading) {
-                                        viewModel.stopGeneration()
-                                    } else if (canSend) {
-                                        val textToSend = inputText
-                                        val attsToSend = pendingAttachments
-                                        inputText = ""
-                                        viewModel.clearAttachments()
-                                        viewModel.sendMessage(textToSend, attsToSend)
-                                    }
-                                },
-                                enabled = isLoading || canSend,
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
@@ -1371,6 +1405,17 @@ fun MainScreen(
                                         if (isLoading || canSend) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
+                                    .clickable(enabled = isLoading || canSend) {
+                                        if (isLoading) {
+                                            viewModel.stopGeneration()
+                                        } else if (canSend) {
+                                            val textToSend = inputText
+                                            val attsToSend = pendingAttachments
+                                            inputText = ""
+                                            viewModel.clearAttachments()
+                                            viewModel.sendMessage(textToSend, attsToSend)
+                                        }
+                                    }
                             ) {
                                 Icon(
                                     imageVector = if (isLoading) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
@@ -1537,7 +1582,7 @@ fun MainScreen(
                         fontWeight = FontWeight.Medium
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(600, 900, 1300).forEach { ms ->
+                        listOf(400, 600, 900).forEach { ms ->
                             FilterChip(
                                 selected = vadPauseMs == ms,
                                 onClick = { viewModel.setVadPauseMs(ms) },
@@ -1773,6 +1818,7 @@ fun NotebookView(
     onAddSourcesClick: () -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
+    var isInputFocused by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showNotebookMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }

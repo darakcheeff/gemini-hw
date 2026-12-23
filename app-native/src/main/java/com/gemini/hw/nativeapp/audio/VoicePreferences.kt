@@ -30,10 +30,10 @@ class VoicePreferences(context: Context) {
         prefs.edit().putString(KEY_VOICE_MODE, mode.prefValue).apply()
     }
 
-    fun getVadPauseMs(): Int = prefs.getInt(KEY_VAD_PAUSE_MS, 900).coerceIn(500, 1800)
+    fun getVadPauseMs(): Int = prefs.getInt(KEY_VAD_PAUSE_MS, 600).coerceIn(400, 1500)
 
     fun setVadPauseMs(ms: Int) {
-        prefs.edit().putInt(KEY_VAD_PAUSE_MS, ms.coerceIn(500, 1800)).apply()
+        prefs.edit().putInt(KEY_VAD_PAUSE_MS, ms.coerceIn(400, 1500)).apply()
     }
 
     companion object {
