@@ -409,7 +409,7 @@ class GeminiWebClient(
                         !att.driveId.isNullOrBlank() -> {
                             // Zero-download Google Drive reference (field 5 / index 4 in FileAttachment proto)
                             // Matches Brave's exact payload: images use lh3.google.com/u/{u}/d/{id}=s2048?auditContext=thumbnail
-                            val uIdx = authRepository.activeAccountIndex
+                            val uIdx = authRepository.getActiveAccountIndex()
                             val resolvedDriveUrl = if (att.mimeType.startsWith("image/")) {
                                 "https://lh3.google.com/u/$uIdx/d/${att.driveId}=s2048?auditContext=thumbnail"
                             } else {
