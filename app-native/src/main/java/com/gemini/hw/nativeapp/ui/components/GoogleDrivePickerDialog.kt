@@ -148,6 +148,7 @@ fun GoogleDrivePickerDialog(
     var isLoading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf("") }
     var currentTitle by remember { mutableStateOf("") }
+    var detectedFile by remember { mutableStateOf<DrivePickedFile?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val startUrl = remember(mode, accountIndex) {
@@ -158,18 +159,106 @@ fun GoogleDrivePickerDialog(
         }
     }
 
-    val canAttach = remember(currentUrl, mode) {
-        if (mode == GooglePickerMode.PHOTOS) {
-            currentUrl.contains("photos.google.com") &&
-                (currentUrl.contains("/photo/") || currentUrl.contains("/share/") || currentUrl.contains("/album/"))
+    // Poll WebView DOM & URL every 600ms so SPA modal previews in Drive / Photos are detected immediately
+    LaunchedEffect(webViewRef, mode) {
+        val inspectJs = if (mode == GooglePickerMode.PHOTOS) {
+            """
+            (function() {
+              try {
+                var u = window.location.href || '';
+                if (u.indexOf('/photo/') !== -1 || u.indexOf('/share/') !== -1) {
+                  return JSON.stringify({ id: u.split('/').pop(), name: document.title || 'Фото из Google Фото', url: u, mime: 'image/jpeg' });
+                }
+                return '';
+              } catch(e) { return ''; }
+            })();
+            """.trimIndent()
         } else {
-            currentUrl.contains("/file/d/") ||
-                currentUrl.contains("docs.google.com/document/d/") ||
-                currentUrl.contains("docs.google.com/spreadsheets/d/") ||
-                currentUrl.contains("docs.google.com/presentation/d/") ||
-                currentUrl.contains("drive.google.com/open?id=")
+            """
+            (function() {
+              try {
+                var u = window.location.href || '';
+                var m = u.match(/\/d\/([A-Za-z0-9_-]{10,})/) || u.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+                if (m) {
+                  return JSON.stringify({ id: m[1], name: document.title || 'Файл Google Диска', url: u, mime: 'application/octet-stream' });
+                }
+                // Check in-page mobile Drive preview overlay (DOM links/images/iframes/data-id)
+                var id = '';
+                var title = '';
+                var viewer = document.querySelector('[role="dialog"], .ndfHFb-c4YZDc, .a-b-Sh-ng, [data-target="doc"]');
+                if (viewer) {
+                  var html = viewer.innerHTML || '';
+                  var dm = html.match(/\/d\/([A-Za-z0-9_-]{15,})/) || html.match(/[?&]id=([A-Za-z0-9_-]{15,})/) || html.match(/data-id="([A-Za-z0-9_-]{15,})"/);
+                  if (dm) id = dm[1];
+                  var heading = viewer.querySelector('[role="heading"], .ndfHFb-c4YZDc-FmFZcf-NnAfwf-i5oIFb, h1, h2');
+                  if (heading && heading.textContent) title = heading.textContent.trim();
+                }
+                if (!id) {
+                  // Check selected/focused item or active viewer iframe
+                  var iframes = document.querySelectorAll('iframe');
+                  for (var i = 0; i < iframes.length; i++) {
+                    var s = iframes[i].src || '';
+                    var im = s.match(/\/d\/([A-Za-z0-9_-]{15,})/) || s.match(/[?&]id=([A-Za-z0-9_-]{15,})/);
+                    if (im) { id = im[1]; break; }
+                  }
+                }
+                if (!id) {
+                  var sel = document.querySelector('[aria-selected="true"][data-id], [data-id].a-s-tb-pa');
+                  if (sel) {
+                    id = sel.getAttribute('data-id') || '';
+                    title = (sel.getAttribute('aria-label') || sel.textContent || '').trim().split('\n')[0];
+                  }
+                }
+                if (id) {
+                  return JSON.stringify({
+                    id: id,
+                    name: title || document.title || 'Файл Google Диска',
+                    url: 'https://drive.google.com/file/d/' + id + '/view',
+                    mime: 'application/octet-stream'
+                  });
+                }
+                return '';
+              } catch(e) { return ''; }
+            })();
+            """.trimIndent()
+        }
+
+        while (true) {
+            kotlinx.coroutines.delay(650)
+            val wv = webViewRef ?: continue
+            wv.evaluateJavascript(inspectJs) { raw ->
+                try {
+                    val unquoted = org.json.JSONTokener(raw ?: "").nextValue() as? String
+                    if (!unquoted.isNullOrBlank() && unquoted.startsWith("{")) {
+                        val obj = org.json.JSONObject(unquoted)
+                        val id = obj.optString("id", "")
+                        val url = obj.optString("url", "")
+                        val rawName = obj.optString("name", "")
+                            .replace(" - Google Диск", "")
+                            .replace(" - Google Drive", "")
+                            .replace(" - Google Таблицы", "")
+                            .replace(" - Google Документы", "")
+                            .replace(" - Google Презентации", "")
+                            .replace(" - Google Фото", "")
+                            .trim()
+                        val mime = obj.optString("mime", "application/octet-stream")
+                        if (id.isNotBlank() && url.isNotBlank()) {
+                            detectedFile = DrivePickedFile(
+                                id = id,
+                                name = rawName.ifBlank { if (mode == GooglePickerMode.PHOTOS) "Фото из Google Фото" else "Файл Google Диска" },
+                                mimeType = mime,
+                                url = url
+                            )
+                        }
+                    } else {
+                        detectedFile = null
+                    }
+                } catch (_: Exception) {}
+            }
         }
     }
+
+    val canAttach = detectedFile != null
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -216,22 +305,11 @@ fun GoogleDrivePickerDialog(
                         }
                     },
                     actions = {
-                        if (canAttach) {
+                        val fileToAttach = detectedFile
+                        if (fileToAttach != null) {
                             Button(
                                 onClick = {
-                                    val cleanName = currentTitle
-                                        .replace(" - Google Диск", "")
-                                        .replace(" - Google Drive", "")
-                                        .replace(" - Google Таблицы", "")
-                                        .replace(" - Google Документы", "")
-                                        .replace(" - Google Презентации", "")
-                                        .replace(" - Google Фото", "")
-                                        .trim()
-                                        .ifBlank { if (mode == GooglePickerMode.PHOTOS) "Фото из Google Фото" else "Файл Google Диска" }
-                                    val mime = if (mode == GooglePickerMode.PHOTOS) "image/jpeg" else "application/octet-stream"
-                                    val idMatch = Regex("""/d/([A-Za-z0-9_-]+)""").find(currentUrl)?.groupValues?.get(1)
-                                        ?: currentUrl.hashCode().toString()
-                                    onFilePicked(DrivePickedFile(idMatch, cleanName, mime, currentUrl))
+                                    onFilePicked(fileToAttach)
                                     onDismiss()
                                 },
                                 shape = RoundedCornerShape(18.dp),
@@ -241,10 +319,6 @@ fun GoogleDrivePickerDialog(
                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Прикрепить", fontSize = 12.sp)
-                            }
-                        } else {
-                            IconButton(onClick = onDismiss) {
-                                Icon(Icons.Default.Close, contentDescription = "Закрыть")
                             }
                         }
                     }

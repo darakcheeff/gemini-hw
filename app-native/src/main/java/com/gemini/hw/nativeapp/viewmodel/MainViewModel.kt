@@ -30,6 +30,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val gemsAndSparkRepo: GemsAndSparkRepository = app.gemsAndSparkRepository
     val savedPromptsRepo: SavedPromptsRepository = app.savedPromptsRepository
     private val voicePrefs = VoicePreferences(application)
+    private val uiPrefs = application.getSharedPreferences("gemini_ui_prefs", android.content.Context.MODE_PRIVATE)
 
     private val _voiceMode = MutableStateFlow(voicePrefs.getVoiceMode())
     val voiceMode: StateFlow<VoiceRecognitionMode> = _voiceMode.asStateFlow()
@@ -156,7 +157,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val fetchedModels = modelResult.getOrThrow()
                 if (fetchedModels.isNotEmpty()) {
                     _models.value = fetchedModels
-                    _selectedModel.value = fetchedModels.firstOrNull { it.isDefault } ?: fetchedModels.first()
+                    val savedModelId = uiPrefs.getString("selected_model_id", null)
+                    _selectedModel.value = fetchedModels.firstOrNull { it.id == savedModelId }
+                        ?: fetchedModels.firstOrNull { it.isDefault }
+                        ?: fetchedModels.first()
                 }
             }
 
@@ -553,6 +557,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectModel(model: GeminiModel) {
         _selectedModel.value = model
+        uiPrefs.edit().putString("selected_model_id", model.id).apply()
     }
 
     fun setThinkingLevel(level: String) {
