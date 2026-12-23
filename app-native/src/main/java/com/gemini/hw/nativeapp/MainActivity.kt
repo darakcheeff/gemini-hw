@@ -19,6 +19,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -52,7 +53,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Velocity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -162,6 +165,7 @@ fun MainScreen(
 
     var inputText by remember { mutableStateOf("") }
     var isInputFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
@@ -1029,6 +1033,9 @@ fun MainScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { focusManager.clearFocus() })
+                        }
                 ) {
                 LazyColumn(
                     state = listState,
@@ -1571,6 +1578,7 @@ fun MainScreen(
                                             val attsToSend = pendingAttachments
                                             inputText = ""
                                             selectedTool = null
+                                            focusManager.clearFocus()
                                             viewModel.clearAttachments()
                                             viewModel.sendMessage(textToSend, attsToSend)
                                         }
@@ -1668,9 +1676,31 @@ fun MainScreen(
                         galleryLauncher.launch("image/*")
                     }
 
-                    QuickActionCircle(Icons.Default.Collections, "G.Фото") {
-                        showAttachmentMenu = false
-                        googlePickerMode = GooglePickerMode.PHOTOS
+                    // Official multicolor Google Photos icon tile
+                    Surface(
+                        onClick = {
+                            showAttachmentMenu = false
+                            googlePickerMode = GooglePickerMode.PHOTOS
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(84.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxSize().padding(6.dp)
+                        ) {
+                            GooglePhotosIcon(Modifier.size(26.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "G.Фото",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     QuickActionCircle(Icons.Default.AttachFile, "Файлы") {
@@ -1678,9 +1708,31 @@ fun MainScreen(
                         documentLauncher.launch(arrayOf("*/*"))
                     }
 
-                    QuickActionCircle(Icons.Default.Cloud, "Диск") {
-                        showAttachmentMenu = false
-                        googlePickerMode = GooglePickerMode.DRIVE
+                    // Official multicolor Google Drive icon tile
+                    Surface(
+                        onClick = {
+                            showAttachmentMenu = false
+                            googlePickerMode = GooglePickerMode.DRIVE
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(84.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxSize().padding(6.dp)
+                        ) {
+                            GoogleDriveIcon(Modifier.size(26.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Диск",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     QuickActionCircle(Icons.Default.Star, "Промпты") {
@@ -2213,6 +2265,7 @@ fun NotebookView(
 ) {
     var inputText by remember { mutableStateOf("") }
     var isInputFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     var showModelMenu by remember { mutableStateOf(false) }
     var showNotebookMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
