@@ -72,8 +72,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         _speakingMessageId.value = messageId
         onDoneCallback = onDone
 
-        // Remove internal Google marker URLs, markdown symbols and code blocks for fluid speech
+        // Remove internal Google marker URLs, elicitation XML blocks, markdown symbols and code blocks for fluid speech
         val cleanText = text
+            .replace(Regex("""<ElicitationsGroup[\s\S]*?</ElicitationsGroup>"""), " ")
             .replace(Regex("""https?://googleusercontent\.com/\S+"""), " ")
             .replace(Regex("""```[\s\S]*?```"""), " Блок кода. ")
             .replace(Regex("""`([^`]+)`"""), "$1")

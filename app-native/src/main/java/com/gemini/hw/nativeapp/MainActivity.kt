@@ -207,6 +207,7 @@ fun MainScreen(
     }
 
     val isCanvasMode by viewModel.isCanvasMode.collectAsState()
+    var selectedTool by remember { mutableStateOf<String?>(null) }
     val pendingAttachments by viewModel.pendingAttachments.collectAsState()
     var showAttachmentMenu by remember { mutableStateOf(false) }
 
@@ -1098,7 +1099,12 @@ fun MainScreen(
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
-                                } else null
+                                } else null,
+                                onSendOption = { query ->
+                                    if (!isLoading && query.isNotBlank()) {
+                                        viewModel.sendMessage(query, emptyList())
+                                    }
+                                }
                             )
                         }
                     }
@@ -1145,15 +1151,49 @@ fun MainScreen(
                     tonalElevation = 2.dp
                 ) {
                     Column {
-                        // Pending attachments preview bar
-                        if (pendingAttachments.isNotEmpty()) {
+                        // Active tool & pending attachments preview bar
+                        if (pendingAttachments.isNotEmpty() || selectedTool != null || isCanvasMode) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 4.dp)
                                     .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val activeToolLabel = selectedTool ?: if (isCanvasMode) "Canvas" else null
+                                if (activeToolLabel != null) {
+                                    InputChip(
+                                        selected = true,
+                                        onClick = {
+                                            selectedTool = null
+                                            viewModel.setCanvasMode(false)
+                                        },
+                                        label = { Text(activeToolLabel, fontSize = 12.sp) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = when (activeToolLabel) {
+                                                    "Создание изображений" -> Icons.Default.Image
+                                                    "Создание видео" -> Icons.Default.Movie
+                                                    "Создание музыки" -> Icons.Default.MusicNote
+                                                    "Canvas" -> Icons.Default.DashboardCustomize
+                                                    "Deep Research" -> Icons.Default.Science
+                                                    "Обучение" -> Icons.Default.School
+                                                    else -> Icons.Default.AutoAwesome
+                                                },
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Отключить режим",
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    )
+                                }
                                 pendingAttachments.forEach { att ->
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
@@ -1429,9 +1469,21 @@ fun MainScreen(
                                         if (isLoading) {
                                             viewModel.stopGeneration()
                                         } else if (canSend) {
-                                            val textToSend = inputText
+                                            val rawText = inputText.trim()
+                                            val toolPrefix = when (selectedTool) {
+                                                "Создание изображений" -> "Сгенерируй изображение: "
+                                                "Создание видео" -> "Сгенерируй видео: "
+                                                "Создание музыки" -> "Создай музыку: "
+                                                "Deep Research" -> "Проведи глубокое исследование (Deep Research): "
+                                                "Обучение" -> "Объясни пошагово в режиме обучения: "
+                                                else -> ""
+                                            }
+                                            val textToSend = if (toolPrefix.isNotEmpty() && rawText.isNotBlank()) {
+                                                "$toolPrefix$rawText"
+                                            } else rawText
                                             val attsToSend = pendingAttachments
                                             inputText = ""
+                                            selectedTool = null
                                             viewModel.clearAttachments()
                                             viewModel.sendMessage(textToSend, attsToSend)
                                         }
@@ -1454,73 +1506,158 @@ fun MainScreen(
     }
 
     if (showAttachmentMenu) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showAttachmentMenu = false },
-            title = { Text("Прикрепить к сообщению") },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    ListItem(
-                        headlineContent = { Text("Галерея и Google Фото") },
-                        leadingContent = { Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        modifier = Modifier.clickable {
-                            showAttachmentMenu = false
-                            galleryLauncher.launch("image/*")
-                        }
-                    )
-                    ListItem(
-                        headlineContent = { Text("Живая камера") },
-                        leadingContent = { Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        modifier = Modifier.clickable {
-                            showAttachmentMenu = false
-                            try {
-                                val photoFile = File(context.cacheDir, "camera/photo_${System.currentTimeMillis()}.jpg").apply {
-                                    parentFile?.mkdirs()
-                                }
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    photoFile
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+            ) {
+                // Top horizontal scrollable row of round dark buttons (Brave Gemini style)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    @Composable
+                    fun QuickActionCircle(
+                        icon: androidx.compose.ui.graphics.vector.ImageVector,
+                        label: String,
+                        onClick: () -> Unit
+                    ) {
+                        Surface(
+                            onClick = onClick,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(84.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.fillMaxSize().padding(6.dp)
+                            ) {
+                                Icon(
+                                    icon,
+                                    contentDescription = label,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(24.dp)
                                 )
-                                tempCameraUri = uri
-                                cameraLauncher.launch(uri)
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Ошибка запуска камеры: ${e.message}", Toast.LENGTH_SHORT).show()
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
-                    )
-                    ListItem(
-                        headlineContent = { Text("Файлы и Google Диск") },
-                        leadingContent = { Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        modifier = Modifier.clickable {
-                            showAttachmentMenu = false
-                            documentLauncher.launch(arrayOf("*/*"))
+                    }
+
+                    QuickActionCircle(Icons.Default.PhotoCamera, "Камера") {
+                        showAttachmentMenu = false
+                        try {
+                            val photoFile = File(context.cacheDir, "camera/photo_${System.currentTimeMillis()}.jpg").apply {
+                                parentFile?.mkdirs()
+                            }
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                photoFile
+                            )
+                            tempCameraUri = uri
+                            cameraLauncher.launch(uri)
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Ошибка запуска камеры: ${e.message}", Toast.LENGTH_SHORT).show()
                         }
-                    )
-                    ListItem(
-                        headlineContent = { Text("Скриншот экрана") },
-                        leadingContent = { Icon(Icons.Default.Screenshot, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        modifier = Modifier.clickable {
-                            showAttachmentMenu = false
-                            requestScreenshotWithPermission()
-                        }
-                    )
-                    ListItem(
-                        headlineContent = { Text("Мои промпты") },
-                        leadingContent = { Icon(Icons.Default.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        modifier = Modifier.clickable {
-                            showAttachmentMenu = false
-                            showSavedPromptsDialog = true
-                        }
-                    )
+                    }
+
+                    QuickActionCircle(Icons.Default.PhotoLibrary, "Фото") {
+                        showAttachmentMenu = false
+                        galleryLauncher.launch("image/*")
+                    }
+
+                    QuickActionCircle(Icons.Default.AttachFile, "Файлы") {
+                        showAttachmentMenu = false
+                        documentLauncher.launch(arrayOf("*/*"))
+                    }
+
+                    QuickActionCircle(Icons.Default.Cloud, "Диск") {
+                        showAttachmentMenu = false
+                        documentLauncher.launch(arrayOf("*/*"))
+                    }
+
+                    QuickActionCircle(Icons.Default.Star, "Промпты") {
+                        showAttachmentMenu = false
+                        showSavedPromptsDialog = true
+                    }
+
+                    QuickActionCircle(Icons.Default.Screenshot, "Скрин") {
+                        showAttachmentMenu = false
+                        requestScreenshotWithPermission()
+                    }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showAttachmentMenu = false }) {
-                    Text("Отмена")
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Tools list matching gemini.google.com
+                val tools = listOf(
+                    Triple("Создание изображений", Icons.Default.Image, false),
+                    Triple("Создание видео", Icons.Default.Movie, false),
+                    Triple("Создание музыки", Icons.Default.MusicNote, false),
+                    Triple("Canvas", Icons.Default.DashboardCustomize, true),
+                    Triple("Deep Research", Icons.Default.Science, false),
+                    Triple("Обучение", Icons.Default.School, false)
+                )
+
+                tools.forEach { (title, icon, isCanvasTool) ->
+                    val isSelected = if (isCanvasTool) isCanvasMode else selectedTool == title
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (isCanvasTool) {
+                                    val next = !isCanvasMode
+                                    viewModel.setCanvasMode(next)
+                                    selectedTool = if (next) "Canvas" else null
+                                } else {
+                                    viewModel.setCanvasMode(false)
+                                    selectedTool = if (selectedTool == title) null else title
+                                }
+                                showAttachmentMenu = false
+                            }
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            icon,
+                            contentDescription = null,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isSelected) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "Выбрано",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 
     if (showSavedPromptsDialog) {

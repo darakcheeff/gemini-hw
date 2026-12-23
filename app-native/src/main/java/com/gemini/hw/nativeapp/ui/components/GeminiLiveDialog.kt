@@ -410,6 +410,7 @@ fun GeminiLiveDialog(
 
                 val cleanDisplayResponse = remember(geminiResponseText) {
                     geminiResponseText
+                        .replace(Regex("""<ElicitationsGroup[\s\S]*?</ElicitationsGroup>"""), "")
                         .replace(Regex("""[*_`#]+"""), "")
                         .replace(Regex("""\n{3,}"""), "\n\n")
                         .trim()

@@ -870,27 +870,35 @@ class GeminiWebClient(
                                             }
                                         }
 
-                                        // User text (only turn[2]; never fall back to turn[1] which holds conversationId c_...)
+                                        // User text (only turn[2]; never stringify nested JSONArray into text)
                                         var userText = ""
                                         val userArr = turn.optJSONArray(2)
-                                        val t1 = userArr?.optJSONArray(0)?.optString(0, "") ?: ""
-                                        val t2 = if (t1.isEmpty()) userArr?.optString(0, "") ?: "" else t1
-                                        if (t2.isNotBlank() &&
-                                            !t2.startsWith("c_") &&
-                                            !t2.startsWith("r_") &&
-                                            !t2.startsWith("Ты собеседник в режиме живого разговора") &&
-                                            !t2.startsWith("Отвечай кратко, емко и разговорно")
-                                        ) {
-                                            userText = t2
+                                        val firstEl = userArr?.optJSONArray(0)
+                                        val rawUserText = if (firstEl != null) {
+                                            firstEl.optString(0, "")
+                                        } else {
+                                            userArr?.optString(0, "") ?: ""
                                         }
+                                        if (rawUserText.isNotBlank() &&
+                                            rawUserText != "null" &&
+                                            !rawUserText.startsWith("[") &&
+                                            !rawUserText.startsWith("{") &&
+                                            !rawUserText.startsWith("c_") &&
+                                            !rawUserText.startsWith("r_") &&
+                                            !rawUserText.startsWith("Ты собеседник в режиме живого разговора") &&
+                                            !rawUserText.startsWith("Отвечай кратко, емко и разговорно")
+                                        ) {
+                                            userText = rawUserText
+                                        }
+
+                                        val userAttachments = extractUserAttachments(turn.optJSONArray(2))
 
                                         val finalUserText = when {
                                             userTranscription.isNotBlank() -> userTranscription
                                             userText.isNotBlank() -> userText
+                                            userAttachments.isNotEmpty() -> ""
                                             else -> "🎤 [Голосовой разговор]"
                                         }
-
-                                        val userAttachments = extractUserAttachments(turn.optJSONArray(2))
 
                                         chronologicalList.add(
                                             ChatMessage(
@@ -1904,8 +1912,12 @@ class GeminiWebClient(
                     for (i in 0 until items.length()) {
                         val item = items.optJSONArray(i) ?: continue
                         val name = item.optString(2, "").takeIf { it.isNotBlank() && it != "null" } ?: "Вложение"
-                        val url = item.optString(3, "").takeIf { it.startsWith("https://") } ?: continue
-                        if (seenUrls.add(url)) {
+                        val directUrl = item.optString(3, "").takeIf { it.startsWith("https://") }
+                        val thumbUrl = item.optJSONArray(7)?.optString(0, "")?.takeIf { it.startsWith("https://") }
+                        val url = directUrl ?: thumbUrl
+                        val dedupKey = url ?: "name:$name:$i"
+                        if (url == null && name == "Вложение") continue
+                        if (seenUrls.add(dedupKey)) {
                             val lower = name.lowercase()
                             val mime = when {
                                 lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
@@ -1919,11 +1931,11 @@ class GeminiWebClient(
                             }
                             result.add(
                                 Attachment(
-                                    id = "u_att_${i}_${url.hashCode()}",
+                                    id = "u_att_${i}_${dedupKey.hashCode()}",
                                     name = name,
                                     mimeType = mime,
                                     url = url,
-                                    previewUrl = url,
+                                    previewUrl = thumbUrl ?: url,
                                     isGenerated = false,
                                     isVideo = mime.startsWith("video/")
                                 )

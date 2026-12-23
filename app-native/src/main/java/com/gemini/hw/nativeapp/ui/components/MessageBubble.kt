@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -42,7 +44,8 @@ fun MessageBubble(
     thoughtsExpanded: Boolean = false,
     onToggleThoughts: (() -> Unit)? = null,
     isPromptSaved: Boolean = false,
-    onToggleSavePrompt: (() -> Unit)? = null
+    onToggleSavePrompt: (() -> Unit)? = null,
+    onSendOption: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -118,10 +121,15 @@ fun MessageBubble(
                         }
                     }
                 } else {
+                    // Parse <ElicitationsGroup> interactive option buttons if present in model reply
+                    val parsedElicitations = remember(message.text, isUser) {
+                        if (!isUser) parseElicitations(message.text) else ParsedElicitationResult(message.text, null, emptyList())
+                    }
+
                     // Rich formatted markdown text
-                    if (message.text.isNotBlank()) {
+                    if (parsedElicitations.cleanText.isNotBlank()) {
                         MarkdownText(
-                            text = message.text,
+                            text = parsedElicitations.cleanText,
                             color = MaterialTheme.colorScheme.onSurface,
                             isUser = isUser,
                             onOpenCanvas = { code, lang ->
@@ -137,8 +145,95 @@ fun MessageBubble(
                         )
                     }
 
-                    // Attachments (User uploaded images/files, Generated Images, and Veo Generated Videos)
-                    message.attachments.forEach { attachment ->
+                    // Interactive follow-up option buttons (<ElicitationsGroup>)
+                    if (parsedElicitations.options.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (!parsedElicitations.groupMessage.isNullOrBlank()) {
+                            Text(
+                                text = parsedElicitations.groupMessage,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 6.dp)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            parsedElicitations.options.forEach { option ->
+                                Surface(
+                                    onClick = { onSendOption?.invoke(option.query) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(
+                                            Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Attachments (User uploaded images/files are collapsed by default with an expand toggle;
+                    // Model generated images & Veo videos remain expanded)
+                    if (message.attachments.isNotEmpty()) {
+                        var userAttachmentsExpanded by remember(message.id) { mutableStateOf(!isUser) }
+                        if (isUser) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                onClick = { userAttachmentsExpanded = !userAttachmentsExpanded },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.AttachFile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (message.attachments.size == 1) {
+                                            "Вложение: ${message.attachments.first().name}"
+                                        } else {
+                                            "Вложения (${message.attachments.size})"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = if (userAttachmentsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (userAttachmentsExpanded) "Свернуть вложения" else "Развернуть вложения",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = userAttachmentsExpanded) {
+                            Column {
+                                message.attachments.forEach { attachment ->
                         Spacer(modifier = Modifier.height(8.dp))
                         val isVideoAtt = attachment.isVideo || attachment.mimeType.startsWith("video/")
                         val mediaSource: Any? = attachment.url ?: attachment.localUri
@@ -254,18 +349,21 @@ fun MessageBubble(
                                     .clickable { activeImageAtt = attachment }
                             )
                         } else {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(attachment.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(attachment.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        }
+                                    }
                                 }
+                            }
                             }
                         }
                     }
@@ -477,4 +575,72 @@ fun MessageBubble(
             }
         }
     }
+}
+
+private data class ElicitationOption(
+    val label: String,
+    val query: String
+)
+
+private data class ParsedElicitationResult(
+    val cleanText: String,
+    val groupMessage: String?,
+    val options: List<ElicitationOption>
+)
+
+private val ELICITATION_GROUP_REGEX = Regex(
+    """<ElicitationsGroup(?:\s+message="([^"]*)")?[^>]*>([\s\S]*?)</ElicitationsGroup>""",
+    RegexOption.IGNORE_CASE
+)
+private val ELICITATION_ITEM_REGEX = Regex(
+    """<Elicitation\s+[^>]*?label="([^"]+)"[^>]*?query="([^"]+)"[^>]*/?>""",
+    RegexOption.IGNORE_CASE
+)
+private val ELICITATION_ITEM_REV_REGEX = Regex(
+    """<Elicitation\s+[^>]*?query="([^"]+)"[^>]*?label="([^"]+)"[^>]*/?>""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun unescapeXmlAttr(s: String): String = s
+    .replace("&quot;", "\"")
+    .replace("&amp;", "&")
+    .replace("&lt;", "<")
+    .replace("&gt;", ">")
+    .replace("&#39;", "'")
+
+private fun parseElicitations(rawText: String): ParsedElicitationResult {
+    if (!rawText.contains("<Elicitation", ignoreCase = true)) {
+        return ParsedElicitationResult(rawText, null, emptyList())
+    }
+    var groupMessage: String? = null
+    val options = mutableListOf<ElicitationOption>()
+
+    val groupMatch = ELICITATION_GROUP_REGEX.find(rawText)
+    val searchArea = if (groupMatch != null) {
+        groupMessage = groupMatch.groupValues[1].takeIf { it.isNotBlank() }?.let(::unescapeXmlAttr)
+        groupMatch.groupValues[2]
+    } else {
+        rawText
+    }
+
+    for (m in ELICITATION_ITEM_REGEX.findAll(searchArea)) {
+        options.add(ElicitationOption(unescapeXmlAttr(m.groupValues[1]), unescapeXmlAttr(m.groupValues[2])))
+    }
+    if (options.isEmpty()) {
+        for (m in ELICITATION_ITEM_REV_REGEX.findAll(searchArea)) {
+            options.add(ElicitationOption(unescapeXmlAttr(m.groupValues[2]), unescapeXmlAttr(m.groupValues[1])))
+        }
+    }
+    if (options.isEmpty()) {
+        return ParsedElicitationResult(rawText, null, emptyList())
+    }
+
+    val cleaned = rawText
+        .replace(ELICITATION_GROUP_REGEX, "")
+        .replace(ELICITATION_ITEM_REGEX, "")
+        .replace(ELICITATION_ITEM_REV_REGEX, "")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
+
+    return ParsedElicitationResult(cleaned, groupMessage, options)
 }
