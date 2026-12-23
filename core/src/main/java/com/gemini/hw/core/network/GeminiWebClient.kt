@@ -408,10 +408,13 @@ class GeminiWebClient(
                     when {
                         !att.driveId.isNullOrBlank() -> {
                             // Zero-download Google Drive reference (field 5 / index 4 in FileAttachment proto)
+                            val cleanDriveUrl = att.url
+                                ?.takeIf { it.startsWith("https://") }
+                                ?: "https://drive.google.com/file/d/${att.driveId}/view"
                             val driveObj = JSONArray().apply {
                                 put(JSONArray().put(att.driveId))
                                 put(kind)
-                                put(att.url ?: "https://drive.google.com/file/d/${att.driveId}/view")
+                                put(cleanDriveUrl)
                                 put(att.mimeType.ifBlank { "application/octet-stream" })
                             }
                             val item = JSONArray().apply {
@@ -420,6 +423,8 @@ class GeminiWebClient(
                                 put(JSONObject.NULL)
                                 put(JSONObject.NULL)
                                 put(driveObj)
+                                for (i in 5..7) put(JSONObject.NULL)
+                                put(JSONArray().apply { put(0) })
                             }
                             refs.put(item)
                         }
@@ -434,6 +439,7 @@ class GeminiWebClient(
                                 put(att.name)
                                 for (i in 2..6) put(JSONObject.NULL)
                                 put(photosObj)
+                                put(JSONArray().apply { put(0) })
                             }
                             refs.put(item)
                         }
@@ -470,6 +476,7 @@ class GeminiWebClient(
                 refs.put(nbAtt)
             }
             if (refs.length() > 0) {
+                Log.d("GeminiWebClient", "StreamGenerate refs: $refs")
                 put(refs)
             } else {
                 put(JSONObject.NULL)
