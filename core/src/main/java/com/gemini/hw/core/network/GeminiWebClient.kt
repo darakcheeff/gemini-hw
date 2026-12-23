@@ -156,17 +156,16 @@ class GeminiWebClient(
         val cfbMatcher = PATTERN_CFB2H.matcher(html)
         if (cfbMatcher.find()) {
             cachedBuildLabel = cfbMatcher.group(1)
-        }
-
-        val speechKeyMatcher = PATTERN_SPEECH_API_KEY.matcher(html)
-        if (speechKeyMatcher.find()) {
-            cachedSpeechApiKey = speechKeyMatcher.group(1)
-        }
         } else {
             val boqMatcher = PATTERN_BOQ_BL.matcher(html)
             if (boqMatcher.find()) {
                 cachedBuildLabel = boqMatcher.group(1)
             }
+        }
+
+        val speechKeyMatcher = PATTERN_SPEECH_API_KEY.matcher(html)
+        if (speechKeyMatcher.find()) {
+            cachedSpeechApiKey = speechKeyMatcher.group(1)
         }
 
         val pushMatcher = PATTERN_PUSH_ID.matcher(html)
