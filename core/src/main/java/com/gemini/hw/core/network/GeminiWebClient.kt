@@ -408,13 +408,19 @@ class GeminiWebClient(
                     when {
                         !att.driveId.isNullOrBlank() -> {
                             // Zero-download Google Drive reference (field 5 / index 4 in FileAttachment proto)
-                            val cleanDriveUrl = att.url
-                                ?.takeIf { it.startsWith("https://") }
-                                ?: "https://drive.google.com/file/d/${att.driveId}/view"
+                            // Matches Brave's exact payload: images use lh3.google.com/u/{u}/d/{id}=s2048?auditContext=thumbnail
+                            val uIdx = authRepository.activeAccountIndex
+                            val resolvedDriveUrl = if (att.mimeType.startsWith("image/")) {
+                                "https://lh3.google.com/u/$uIdx/d/${att.driveId}=s2048?auditContext=thumbnail"
+                            } else {
+                                att.url
+                                    ?.takeIf { it.startsWith("https://") }
+                                    ?: "https://drive.google.com/file/d/${att.driveId}/view"
+                            }
                             val driveObj = JSONArray().apply {
                                 put(JSONArray().put(att.driveId))
                                 put(kind)
-                                put(cleanDriveUrl)
+                                put(resolvedDriveUrl)
                                 put(att.mimeType.ifBlank { "application/octet-stream" })
                             }
                             val item = JSONArray().apply {
