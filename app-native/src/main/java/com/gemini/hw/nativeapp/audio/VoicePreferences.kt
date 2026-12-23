@@ -36,8 +36,15 @@ class VoicePreferences(context: Context) {
         prefs.edit().putInt(KEY_VAD_PAUSE_MS, ms.coerceIn(400, 1500)).apply()
     }
 
+    fun isVoiceDebugEnabled(): Boolean = prefs.getBoolean(KEY_VOICE_DEBUG, false)
+
+    fun setVoiceDebugEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VOICE_DEBUG, enabled).apply()
+    }
+
     companion object {
         private const val KEY_VOICE_MODE = "voice_mode"
         private const val KEY_VAD_PAUSE_MS = "vad_pause_ms"
+        private const val KEY_VOICE_DEBUG = "voice_debug_enabled"
     }
 }

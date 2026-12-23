@@ -10,13 +10,20 @@ import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
@@ -34,7 +41,8 @@ import kotlin.math.sqrt
  */
 class HybridVoiceCaptureManager(
     private val context: Context,
-    private val pauseSilenceChunks: Int = DEFAULT_PAUSE_SILENCE_CHUNKS
+    private val pauseSilenceChunks: Int = DEFAULT_PAUSE_SILENCE_CHUNKS,
+    private val debugEnabled: Boolean = false
 ) {
     companion object {
         private const val TAG = "HybridVoiceCapture"
@@ -61,6 +69,9 @@ class HybridVoiceCaptureManager(
     private val _speechActiveFlow = MutableSharedFlow<Boolean>(extraBufferCapacity = 16)
     val speechActiveFlow: SharedFlow<Boolean> = _speechActiveFlow.asSharedFlow()
 
+    private val _debugTelemetry = MutableStateFlow("")
+    val debugTelemetry: StateFlow<String> = _debugTelemetry.asStateFlow()
+
     private val highPassFilter = HighPassFilter(cutoffHz = 200f, sampleRate = SAMPLE_RATE.toFloat())
     private var audioRecord: AudioRecord? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -68,6 +79,23 @@ class HybridVoiceCaptureManager(
     private var googleSpeechDetector: GoogleSpeechDetector? = null
     private var captureJob: Job? = null
     private var unduckJob: Job? = null
+    private var debugSessionWavRaf: RandomAccessFile? = null
+    private var debugSessionPcmBytes: Int = 0
+    private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    private fun getDebugDir(): File {
+        val base = context.getExternalFilesDir(null) ?: context.cacheDir
+        return File(base, "voice_debug").apply { mkdirs() }
+    }
+
+    fun getDebugLogFile(): File = File(getDebugDir(), "voice_events.log")
+
+    private fun appendDebugLog(msg: String) {
+        if (!debugEnabled) return
+        try {
+            getDebugLogFile().appendText("[${timeFmt.format(Date())}] $msg\n")
+        } catch (_: Exception) {}
+    }
 
     private val isRecording = AtomicBoolean(false)
     private val isDucking = AtomicBoolean(false)
@@ -138,6 +166,19 @@ class HybridVoiceCaptureManager(
 
             highPassFilter.reset()
             synchronized(manualPhraseBuffer) { manualPhraseBuffer.reset() }
+            if (debugEnabled) {
+                try {
+                    val outWav = File(getDebugDir(), "last_session_16k.wav")
+                    debugSessionWavRaf = RandomAccessFile(outWav, "rw").apply {
+                        setLength(0)
+                        write(ByteArray(44)) // placeholder WAV header
+                    }
+                    debugSessionPcmBytes = 0
+                    appendDebugLog("CAPTURE_START neural=${googleSpeechDetector != null} pauseChunks=$pauseSilenceChunks")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Debug WAV open failed: ${e.message}")
+                }
+            }
             isDucking.set(false)
             record.startRecording()
             isRecording.set(true)
@@ -170,6 +211,12 @@ class HybridVoiceCaptureManager(
 
                     val currentChunk = buffer.copyOf(readBytes)
                     tickCounter++
+                    if (debugEnabled) {
+                        try {
+                            debugSessionWavRaf?.write(currentChunk)
+                            debugSessionPcmBytes += currentChunk.size
+                        } catch (_: Exception) {}
+                    }
                     synchronized(manualPhraseBuffer) {
                         if (manualPhraseBuffer.size() < SAMPLE_RATE * 2 * 60) {
                             manualPhraseBuffer.write(currentChunk)
@@ -200,12 +247,14 @@ class HybridVoiceCaptureManager(
                     val speechThreshold = maxOf(120.0, currentAmbientFloor * 2.0)
                     val silenceThreshold = maxOf(80.0, currentAmbientFloor * 1.45)
 
+                    if (debugEnabled && tickCounter % 2 == 0) {
+                        _debugTelemetry.value = "RMS:${rms.toInt()} Flr:${currentAmbientFloor.toInt()} Th:${speechThreshold.toInt()} Pk:${speakingPeakRms.toInt()} ${if (isInConfirmedSpeech) "SPEECH" else "SIL"}($consecutiveSilenceChunks/$pauseSilenceChunks) ${if (googleSpeechDetector != null) "NN" else "AD"}"
+                    }
                     if (tickCounter % 20 == 0) {
-                        Log.d(
-                            TAG,
-                            "VAD: rms=%.1f floor=%.1f spTh=%.1f silTh=%.1f peak=%.1f inSpeech=%b silCnt=%d neural=%b"
-                                .format(rms, currentAmbientFloor, speechThreshold, silenceThreshold, speakingPeakRms, isInConfirmedSpeech, consecutiveSilenceChunks, googleSpeechDetector != null)
-                        )
+                        val line = "VAD: rms=%.1f floor=%.1f spTh=%.1f silTh=%.1f peak=%.1f inSpeech=%b silCnt=%d neural=%b"
+                            .format(rms, currentAmbientFloor, speechThreshold, silenceThreshold, speakingPeakRms, isInConfirmedSpeech, consecutiveSilenceChunks, googleSpeechDetector != null)
+                        Log.d(TAG, line)
+                        appendDebugLog(line)
                     }
 
                     val isRelativeValley = isInConfirmedSpeech && speakingPeakRms > 0.0 && (rms < speakingPeakRms * 0.45)
@@ -243,6 +292,10 @@ class HybridVoiceCaptureManager(
                                 val wavFile = writePcmToWavFile(completedPcm)
                                 if (wavFile != null) {
                                     Log.i(TAG, "VAD utterance ready: ${completedPcm.size} PCM bytes -> ${wavFile.name} (neuralEnd=$neuralSpeechEnd)")
+                                    appendDebugLog("UTTERANCE_END bytes=${completedPcm.size} neuralEnd=$neuralSpeechEnd file=${wavFile.name}")
+                                    if (debugEnabled) {
+                                        try { wavFile.copyTo(File(getDebugDir(), "last_utterance_16k.wav"), overwrite = true) } catch (_: Exception) {}
+                                    }
                                     _completedPhraseWavFlow.emit(wavFile)
                                 }
                             }
@@ -309,6 +362,16 @@ class HybridVoiceCaptureManager(
         captureJob?.cancel()
         captureJob = null
         try {
+            debugSessionWavRaf?.let { raf ->
+                val header = buildWavHeader(debugSessionPcmBytes)
+                raf.seek(0)
+                raf.write(header)
+                raf.close()
+                debugSessionWavRaf = null
+                appendDebugLog("CAPTURE_STOP totalPcmBytes=$debugSessionPcmBytes")
+            }
+        } catch (_: Exception) {}
+        try {
             googleSpeechDetector?.close()
             googleSpeechDetector = null
         } catch (_: Exception) {}
@@ -325,26 +388,30 @@ class HybridVoiceCaptureManager(
         }
     }
 
+    private fun buildWavHeader(pcmSize: Int): ByteArray {
+        val totalDataLen = pcmSize + 36
+        val byteRate = SAMPLE_RATE * 1 * 2 // 16kHz * mono * 16-bit
+        return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalDataLen)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1)
+            putShort(1)
+            putInt(SAMPLE_RATE)
+            putInt(byteRate)
+            putShort(2)
+            putShort(16)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(pcmSize)
+        }.array()
+    }
+
     private fun writePcmToWavFile(pcmData: ByteArray): File? {
         return try {
             val wavFile = File(context.cacheDir, "live_vad_${System.currentTimeMillis()}.wav")
-            val totalDataLen = pcmData.size + 36
-            val byteRate = SAMPLE_RATE * 1 * 2 // 16kHz * mono * 16-bit
-            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-                put("RIFF".toByteArray(Charsets.US_ASCII))
-                putInt(totalDataLen)
-                put("WAVE".toByteArray(Charsets.US_ASCII))
-                put("fmt ".toByteArray(Charsets.US_ASCII))
-                putInt(16) // PCM chunk size
-                putShort(1) // PCM format
-                putShort(1) // Mono
-                putInt(SAMPLE_RATE)
-                putInt(byteRate)
-                putShort(2) // Block align
-                putShort(16) // Bits per sample
-                put("data".toByteArray(Charsets.US_ASCII))
-                putInt(pcmData.size)
-            }.array()
+            val header = buildWavHeader(pcmData.size)
             FileOutputStream(wavFile).use { fos ->
                 fos.write(header)
                 fos.write(pcmData)

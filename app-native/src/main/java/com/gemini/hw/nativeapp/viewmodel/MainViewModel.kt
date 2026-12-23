@@ -37,6 +37,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _vadPauseMs = MutableStateFlow(voicePrefs.getVadPauseMs())
     val vadPauseMs: StateFlow<Int> = _vadPauseMs.asStateFlow()
 
+    private val _voiceDebugEnabled = MutableStateFlow(voicePrefs.isVoiceDebugEnabled())
+    val voiceDebugEnabled: StateFlow<Boolean> = _voiceDebugEnabled.asStateFlow()
+
     fun setVoiceMode(mode: VoiceRecognitionMode) {
         voicePrefs.setVoiceMode(mode)
         _voiceMode.value = mode
@@ -45,6 +48,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setVadPauseMs(ms: Int) {
         voicePrefs.setVadPauseMs(ms)
         _vadPauseMs.value = voicePrefs.getVadPauseMs()
+    }
+
+    fun setVoiceDebugEnabled(enabled: Boolean) {
+        voicePrefs.setVoiceDebugEnabled(enabled)
+        _voiceDebugEnabled.value = enabled
     }
 
     fun createS3StreamingClient(): GoogleS3StreamingSttClient = GoogleS3StreamingSttClient(client)

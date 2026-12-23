@@ -53,6 +53,7 @@ fun GeminiLiveDialog(
     val context = LocalContext.current
     val voiceMode by viewModel.voiceMode.collectAsState()
     val vadPauseMs by viewModel.vadPauseMs.collectAsState()
+    val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
 
     // Active engine can auto-fallback from S3 to Local VAD if S3 fails
     var activeMode by remember(voiceMode) { mutableStateOf(voiceMode) }
@@ -67,12 +68,14 @@ fun GeminiLiveDialog(
     val ttsSpokenRange by ttsManager.spokenRange.collectAsState()
     val ttsSpeakingId by ttsManager.speakingMessageId.collectAsState()
 
-    val captureManager = remember(vadPauseMs) {
+    val captureManager = remember(vadPauseMs, voiceDebugEnabled) {
         HybridVoiceCaptureManager(
             context = context,
-            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(4, 15)
+            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(4, 15),
+            debugEnabled = voiceDebugEnabled
         )
     }
+    val debugTelemetry by captureManager.debugTelemetry.collectAsState()
     val s3Client = remember { viewModel.createS3StreamingClient() }
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
@@ -369,6 +372,26 @@ fun GeminiLiveDialog(
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Закрыть")
                         }
+                    }
+                }
+
+                if (voiceDebugEnabled && debugTelemetry.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    ) {
+                        Text(
+                            text = debugTelemetry,
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
                     }
                 }
 

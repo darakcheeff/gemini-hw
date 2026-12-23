@@ -177,8 +177,15 @@ fun MainScreen(
     val voiceInputManager = remember { com.gemini.hw.nativeapp.audio.VoiceInputManager(context) }
     val voiceMode by viewModel.voiceMode.collectAsState()
     val vadPauseMs by viewModel.vadPauseMs.collectAsState()
+    val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
     var showVoiceSettingsDialog by remember { mutableStateOf(false) }
-    val dictationCapture = remember { com.gemini.hw.nativeapp.audio.HybridVoiceCaptureManager(context) }
+    val dictationCapture = remember(vadPauseMs, voiceDebugEnabled) {
+        com.gemini.hw.nativeapp.audio.HybridVoiceCaptureManager(
+            context = context,
+            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(4, 15),
+            debugEnabled = voiceDebugEnabled
+        )
+    }
     val dictationS3 = remember { viewModel.createS3StreamingClient() }
     var dictationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var dictationBaseText by remember { mutableStateOf("") }
@@ -1317,8 +1324,21 @@ fun MainScreen(
                                                             if (s3Ok && dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
                                                                 isVoiceListening = true
                                                                 dictationJob = coroutineScope.launch {
-                                                                    dictationCapture.audioChunkFlow.collect { pcm ->
-                                                                        dictationS3.sendPcmChunk(pcm)
+                                                                    val vadAutoFinishJob = launch {
+                                                                        dictationCapture.completedPhraseWavFlow.collect { wav ->
+                                                                            wav.delete()
+                                                                            dictationS3.finishAudioInput()
+                                                                            isVoiceListening = false
+                                                                            dictationCapture.stopCapture()
+                                                                            dictationJob?.cancel()
+                                                                        }
+                                                                    }
+                                                                    try {
+                                                                        dictationCapture.audioChunkFlow.collect { pcm ->
+                                                                            dictationS3.sendPcmChunk(pcm)
+                                                                        }
+                                                                    } finally {
+                                                                        vadAutoFinishJob.cancel()
                                                                     }
                                                                 }
                                                             } else {
@@ -1581,14 +1601,38 @@ fun MainScreen(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(400, 600, 900).forEach { ms ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(400, 600, 900, 1200).forEach { ms ->
                             FilterChip(
                                 selected = vadPauseMs == ms,
                                 onClick = { viewModel.setVadPauseMs(ms) },
-                                label = { Text("${ms} мс") }
+                                label = { Text("${ms}", fontSize = 12.sp) }
                             )
                         }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Отладка голоса (WAV + лог)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "Показывает RMS/пороги в Live и сохраняет аудио в files/voice_debug/",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = voiceDebugEnabled,
+                            onCheckedChange = { viewModel.setVoiceDebugEnabled(it) }
+                        )
                     }
                 }
             },
