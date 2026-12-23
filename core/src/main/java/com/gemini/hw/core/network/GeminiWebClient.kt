@@ -1877,6 +1877,78 @@ class GeminiWebClient(
     }
 
     /**
+     * Downloads a Google Drive file (or exports Google Docs/Sheets/Slides) or a Google Photos image
+     * using the active authenticated Google session cookies, returning (bytes, resolvedMimeType).
+     */
+    suspend fun downloadCloudFileBytes(
+        fileId: String,
+        pageUrl: String,
+        directImageUrl: String? = null,
+        fallbackMime: String = "application/octet-stream"
+    ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
+        try {
+            authRepository.syncFromSystemCookieManager()
+            val cookieStr = authRepository.getCookieString()
+            if (cookieStr.isBlank()) return@withContext Result.failure(Exception("Нет активной сессии Google"))
+
+            val candidates = mutableListOf<Pair<String, String>>()
+            if (!directImageUrl.isNullOrBlank() && directImageUrl.startsWith("https://")) {
+                candidates.add(directImageUrl to "image/jpeg")
+            }
+            val accIdx = authRepository.getActiveAccountIndex()
+            when {
+                pageUrl.contains("docs.google.com/document/d/") -> {
+                    candidates.add("https://docs.google.com/u/$accIdx/document/d/$fileId/export?format=pdf" to "application/pdf")
+                }
+                pageUrl.contains("docs.google.com/spreadsheets/d/") -> {
+                    candidates.add("https://docs.google.com/u/$accIdx/spreadsheets/d/$fileId/export?format=csv" to "text/csv")
+                }
+                pageUrl.contains("docs.google.com/presentation/d/") -> {
+                    candidates.add("https://docs.google.com/u/$accIdx/presentation/d/$fileId/export/pdf" to "application/pdf")
+                }
+                fileId.length >= 15 && !pageUrl.contains("photos.google.com") -> {
+                    candidates.add("https://drive.usercontent.google.com/download?id=$fileId&export=download&authuser=$accIdx" to fallbackMime)
+                    candidates.add("https://drive.google.com/u/$accIdx/uc?export=download&id=$fileId" to fallbackMime)
+                    // Fallback for Google Docs/Sheets opened via drive.google.com/file/d/
+                    candidates.add("https://docs.google.com/u/$accIdx/document/d/$fileId/export?format=pdf" to "application/pdf")
+                    candidates.add("https://docs.google.com/u/$accIdx/spreadsheets/d/$fileId/export?format=csv" to "text/csv")
+                }
+            }
+
+            var lastErr = "Не удалось скачать файл"
+            for ((url, expectedMime) in candidates) {
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .addHeader("User-Agent", USER_AGENT)
+                        .addHeader("Cookie", cookieStr)
+                        .addHeader("Referer", "https://drive.google.com/")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val ct = resp.header("Content-Type")?.substringBefore(";")?.trim().orEmpty()
+                            val bytes = resp.body?.bytes() ?: ByteArray(0)
+                            if (bytes.isNotEmpty() && !ct.startsWith("text/html")) {
+                                val finalMime = ct.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: expectedMime
+                                return@withContext Result.success(bytes to finalMime)
+                            } else {
+                                lastErr = "Получен HTML вместо файла ($ct)"
+                            }
+                        } else {
+                            lastErr = "HTTP ${resp.code}"
+                        }
+                    }
+                } catch (e: Exception) {
+                    lastErr = e.message ?: "Ошибка сети"
+                }
+            }
+            Result.failure(Exception(lastErr))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Fetch task metadata/summary via mXV10b RPC.
      */
     suspend fun getTaskMetadata(conversationId: String): Result<String?> = withContext(Dispatchers.IO) {
@@ -2243,8 +2315,8 @@ object OkClientProvider {
         return instance ?: synchronized(this) {
             instance ?: OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(180, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build().also { instance = it }

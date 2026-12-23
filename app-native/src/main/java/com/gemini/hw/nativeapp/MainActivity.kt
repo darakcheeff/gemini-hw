@@ -1809,10 +1809,20 @@ fun MainScreen(
             mode = mode,
             accountIndex = activeAccountIndex,
             onFilePicked = { picked ->
-                val linkLine = "[${picked.name}](${picked.url})"
-                inputText = if (inputText.isBlank()) linkLine else "$inputText\n$linkLine"
-                val srcName = if (mode == GooglePickerMode.PHOTOS) "Google Фото" else "Google Диска"
-                Toast.makeText(context, "Добавлено из $srcName: ${picked.name}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Загрузка вложения...", Toast.LENGTH_SHORT).show()
+                viewModel.attachCloudFile(
+                    fileId = picked.id,
+                    name = picked.name,
+                    pageUrl = picked.url,
+                    directImageUrl = picked.directImageUrl,
+                    mimeType = picked.mimeType,
+                    onSuccess = { finalName ->
+                        Toast.makeText(context, "Прикреплено: $finalName", Toast.LENGTH_SHORT).show()
+                    },
+                    onError = { err ->
+                        Toast.makeText(context, "Ошибка загрузки файла: $err", Toast.LENGTH_LONG).show()
+                    }
+                )
             },
             onDismiss = { googlePickerMode = null }
         )

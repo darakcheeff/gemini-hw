@@ -37,7 +37,8 @@ data class DrivePickedFile(
     val id: String,
     val name: String,
     val mimeType: String,
-    val url: String
+    val url: String,
+    val directImageUrl: String? = null
 )
 
 /**
@@ -167,7 +168,17 @@ fun GoogleDrivePickerDialog(
               try {
                 var u = window.location.href || '';
                 if (u.indexOf('/photo/') !== -1 || u.indexOf('/share/') !== -1) {
-                  return JSON.stringify({ id: u.split('/').pop(), name: document.title || 'Фото из Google Фото', url: u, mime: 'image/jpeg' });
+                  var bestImg = '';
+                  var bestArea = 0;
+                  var imgs = document.querySelectorAll('img');
+                  for (var i = 0; i < imgs.length; i++) {
+                    var s = imgs[i].src || '';
+                    if (s.indexOf('googleusercontent.com') !== -1) {
+                      var area = (imgs[i].clientWidth || 0) * (imgs[i].clientHeight || 0);
+                      if (area > bestArea) { bestArea = area; bestImg = s; }
+                    }
+                  }
+                  return JSON.stringify({ id: u.split('/').pop(), name: 'photo_' + Date.now() + '.jpg', url: u, directImageUrl: bestImg, mime: 'image/jpeg' });
                 }
                 return '';
               } catch(e) { return ''; }
@@ -180,9 +191,9 @@ fun GoogleDrivePickerDialog(
                 var u = window.location.href || '';
                 var m = u.match(/\/d\/([A-Za-z0-9_-]{10,})/) || u.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
                 if (m) {
-                  return JSON.stringify({ id: m[1], name: document.title || 'Файл Google Диска', url: u, mime: 'application/octet-stream' });
+                  var t = (document.title || '').replace(/\s*-\s*Google.*$/i, '').trim();
+                  return JSON.stringify({ id: m[1], name: t || 'drive_file', url: u, mime: 'application/octet-stream' });
                 }
-                // Check in-page mobile Drive preview overlay (DOM links/images/iframes/data-id)
                 var id = '';
                 var title = '';
                 var viewer = document.querySelector('[role="dialog"], .ndfHFb-c4YZDc, .a-b-Sh-ng, [data-target="doc"]');
@@ -194,7 +205,6 @@ fun GoogleDrivePickerDialog(
                   if (heading && heading.textContent) title = heading.textContent.trim();
                 }
                 if (!id) {
-                  // Check selected/focused item or active viewer iframe
                   var iframes = document.querySelectorAll('iframe');
                   for (var i = 0; i < iframes.length; i++) {
                     var s = iframes[i].src || '';
@@ -206,13 +216,21 @@ fun GoogleDrivePickerDialog(
                   var sel = document.querySelector('[aria-selected="true"][data-id], [data-id].a-s-tb-pa');
                   if (sel) {
                     id = sel.getAttribute('data-id') || '';
-                    title = (sel.getAttribute('aria-label') || sel.textContent || '').trim().split('\n')[0];
+                    var lbl = sel.getAttribute('aria-label') || sel.textContent || '';
+                    title = lbl.trim().split('\n')[0].split(',')[0].trim();
                   }
                 }
                 if (id) {
+                  if (!title || title === 'Мой диск' || title === 'Google Диск') {
+                    var el = document.querySelector('[data-id="' + id + '"]');
+                    if (el) {
+                      var t2 = (el.getAttribute('aria-label') || el.textContent || '').trim().split('\n')[0];
+                      if (t2) title = t2;
+                    }
+                  }
                   return JSON.stringify({
                     id: id,
-                    name: title || document.title || 'Файл Google Диска',
+                    name: title || ('drive_' + id.slice(0, 8)),
                     url: 'https://drive.google.com/file/d/' + id + '/view',
                     mime: 'application/octet-stream'
                   });
@@ -242,12 +260,14 @@ fun GoogleDrivePickerDialog(
                             .replace(" - Google Фото", "")
                             .trim()
                         val mime = obj.optString("mime", "application/octet-stream")
+                        val directImg = obj.optString("directImageUrl", "").takeIf { it.startsWith("https://") }
                         if (id.isNotBlank() && url.isNotBlank()) {
                             detectedFile = DrivePickedFile(
                                 id = id,
-                                name = rawName.ifBlank { if (mode == GooglePickerMode.PHOTOS) "Фото из Google Фото" else "Файл Google Диска" },
+                                name = rawName.ifBlank { if (mode == GooglePickerMode.PHOTOS) "photo.jpg" else "drive_file" },
                                 mimeType = mime,
-                                url = url
+                                url = url,
+                                directImageUrl = directImg
                             )
                         }
                     } else {

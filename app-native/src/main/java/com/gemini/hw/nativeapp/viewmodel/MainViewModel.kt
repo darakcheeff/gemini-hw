@@ -137,6 +137,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingAttachments.value = emptyList()
     }
 
+    /**
+     * Downloads a picked Google Drive / Google Photos file using the authenticated session cookies,
+     * caches it locally, and attaches it as a real native Attachment chip (uploaded via Scotty on send).
+     */
+    fun attachCloudFile(
+        fileId: String,
+        name: String,
+        pageUrl: String,
+        directImageUrl: String? = null,
+        mimeType: String = "application/octet-stream",
+        onSuccess: (String) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = client.downloadCloudFileBytes(fileId, pageUrl, directImageUrl, mimeType)
+            if (res.isSuccess) {
+                val (bytes, resolvedMime) = res.getOrThrow()
+                val ext = when {
+                    resolvedMime.contains("jpeg") || resolvedMime.contains("jpg") -> ".jpg"
+                    resolvedMime.contains("png") -> ".png"
+                    resolvedMime.contains("webp") -> ".webp"
+                    resolvedMime.contains("pdf") -> ".pdf"
+                    resolvedMime.contains("csv") -> ".csv"
+                    else -> ""
+                }
+                val cleanBase = name.replace(Regex("""[^\p{L}\p{N}._\- ]"""), "_").trim().ifBlank { "drive_file" }
+                val finalName = if (ext.isNotEmpty() && !cleanBase.contains(".")) "$cleanBase$ext" else cleanBase
+                val cacheFile = java.io.File(getApplication<Application>().cacheDir, "cloud_${System.currentTimeMillis()}_$finalName")
+                cacheFile.writeBytes(bytes)
+                val att = Attachment(
+                    id = "cloud_${System.currentTimeMillis()}",
+                    name = finalName,
+                    mimeType = resolvedMime,
+                    localUri = android.net.Uri.fromFile(cacheFile).toString(),
+                    sizeBytes = bytes.size.toLong()
+                )
+                addAttachment(att)
+                onSuccess(finalName)
+            } else {
+                onError(res.exceptionOrNull()?.message ?: "Не удалось загрузить файл")
+            }
+        }
+    }
+
     init {
         loadInitialData()
     }
@@ -632,7 +676,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()) {
                         try {
                             val uri = android.net.Uri.parse(att.localUri)
-                            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            val bytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                                java.io.File(uri.path!!).readBytes()
+                            } else {
+                                getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            }
                             if (bytes != null && bytes.isNotEmpty()) {
                                 val uploadRes = client.uploadFile(bytes, att.name, att.mimeType)
                                 if (uploadRes.isSuccess) {
