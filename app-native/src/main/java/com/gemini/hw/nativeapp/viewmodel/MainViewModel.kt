@@ -720,9 +720,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun transcribeVoiceAudio(
         file: java.io.File,
-        mimeType: String = "audio/mp4",
         onResult: (String) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        mimeType: String = "audio/mp4"
     ) {
         viewModelScope.launch {
             isTranscribing.value = true
