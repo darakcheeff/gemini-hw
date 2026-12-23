@@ -158,28 +158,46 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
   .picker-dialog-bg {
     display: none !important;
   }
+  .picker-api-container,
   .picker-dialog {
     position: fixed !important;
     top: 0 !important;
     left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
     width: 100vw !important;
     height: 100vh !important;
     margin: 0 !important;
+    padding: 0 !important;
     border: none !important;
     border-radius: 0 !important;
     box-shadow: none !important;
     max-width: none !important;
     max-height: none !important;
+    z-index: 9999 !important;
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
   }
+  .picker-iframe-container,
   .picker-dialog-content {
     width: 100vw !important;
     height: 100vh !important;
+    margin: 0 !important;
     padding: 0 !important;
+    display: block !important;
+    visibility: visible !important;
   }
-  .picker-dialog-content iframe {
+  .picker-api-container iframe,
+  .picker-iframe-container iframe,
+  .picker-dialog-content iframe,
+  .picker-dialog iframe {
     width: 100vw !important;
     height: 100vh !important;
     border: none !important;
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
   }
 </style>
 </head>
@@ -192,12 +210,33 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
 
   function reportError(msg) {
     var el = document.getElementById('status');
-    if (el) el.textContent = 'Ошибка: ' + msg;
+    if (el) { el.style.display = 'flex'; el.textContent = 'Ошибка: ' + msg; }
     try { AndroidPicker.onError(String(msg)); } catch (e) {}
+  }
+
+  function dumpDom(tag) {
+    try {
+      var iframes = document.querySelectorAll('iframe');
+      var info = [];
+      for (var i = 0; i < iframes.length; i++) {
+        var r = iframes[i].getBoundingClientRect();
+        info.push({
+          src: (iframes[i].src || '').slice(0, 220),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+          cls: iframes[i].className || '',
+          parentCls: iframes[i].parentElement ? iframes[i].parentElement.className : ''
+        });
+      }
+      console.log('DUMP[' + tag + '] vw=' + window.innerWidth + ' vh=' + window.innerHeight + ' iframes=' + JSON.stringify(info) + ' bodyLen=' + (document.body ? document.body.children.length : 0));
+    } catch (e) {
+      console.log('DUMP_ERR: ' + e);
+    }
   }
 
   function openPicker() {
     try {
+      console.log('openPicker start, hasGoogle=' + !!window.google + ' hasPicker=' + !!(window.google && google.picker) + ' origin=' + window.location.origin);
       if (!window.google || !google.picker) {
         reportError('Google Picker API не загрузился');
         return;
@@ -214,9 +253,11 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
           try {
             if (!data) return;
             var action = data[google.picker.Response.ACTION] || data.action;
+            console.log('picker callback action=' + action);
             if (action === google.picker.Action.LOADED) {
               var el = document.getElementById('status');
               if (el) el.style.display = 'none';
+              dumpDom('LOADED');
               AndroidPicker.onLoaded();
             } else if (action === google.picker.Action.PICKED) {
               var docs = data[google.picker.Response.DOCUMENTS] || data.docs || [];
@@ -253,6 +294,9 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
 
       pickerInstance = builder.build();
       pickerInstance.setVisible(true);
+      console.log('pickerInstance.setVisible(true) called');
+      setTimeout(function() { dumpDom('AFTER_1S'); }, 1000);
+      setTimeout(function() { dumpDom('AFTER_3S'); }, 3000);
     } catch (e) {
       reportError(e.message || e);
     }
@@ -260,6 +304,7 @@ private fun buildOfficialPickerHtml(mode: GooglePickerMode, accountIndex: Int): 
 
   function onApiLoad() {
     try {
+      console.log('api.js loaded, hasGapi=' + !!window.gapi);
       gapi.load('picker', {
         callback: openPicker,
         onerror: function() { reportError('Не удалось загрузить модуль picker'); },
@@ -335,6 +380,7 @@ fun GoogleDrivePickerDialog(
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.parseColor("#131314"))
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
@@ -342,8 +388,8 @@ fun GoogleDrivePickerDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = false
+                            settings.loadWithOverviewMode = false
                             settings.javaScriptCanOpenWindowsAutomatically = true
                             settings.setSupportMultipleWindows(false)
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -352,6 +398,7 @@ fun GoogleDrivePickerDialog(
                             addJavascriptInterface(object {
                                 @JavascriptInterface
                                 fun onLoaded() {
+                                    Log.d("GooglePickerWV", "AndroidPicker.onLoaded()")
                                     mainHandler.post {
                                         isLoading = false
                                         errorText = null
@@ -436,6 +483,22 @@ fun GoogleDrivePickerDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     Log.d("GooglePickerWV", "onPageFinished: $url")
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: android.webkit.WebResourceError?
+                                ) {
+                                    Log.e("GooglePickerWV", "onReceivedError url=${request?.url} code=${error?.errorCode} desc=${error?.description}")
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    Log.e("GooglePickerWV", "onReceivedHttpError url=${request?.url} status=${errorResponse?.statusCode}")
                                 }
                             }
 
