@@ -292,8 +292,9 @@ fun MainScreen(
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var googlePickerMode by remember { mutableStateOf<GooglePickerMode?>(null) }
 
-    // Camera launcher
+    // Camera launcher + runtime permission check (required on Android 10 when CAMERA permission is in manifest)
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var showLogoutConfirmDialog by remember { mutableStateOf(false) }
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -307,6 +308,31 @@ fun MainScreen(
                 )
             )
             Toast.makeText(context, "Фото прикреплено", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val launchAttachCamera: () -> Unit = {
+        try {
+            val photoFile = File(context.cacheDir, "camera/photo_${System.currentTimeMillis()}.jpg").apply {
+                parentFile?.mkdirs()
+            }
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photoFile
+            )
+            tempCameraUri = uri
+            cameraLauncher.launch(uri)
+        } catch (e: Exception) {
+            Toast.makeText(context, "Ошибка запуска камеры: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val attachCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchAttachCamera()
+        } else {
+            Toast.makeText(context, "Нет разрешения на доступ к камере", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -891,8 +917,8 @@ fun MainScreen(
                         icon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null) },
                         selected = false,
                         onClick = {
-                            viewModel.logout()
                             coroutineScope.launch { drawerState.close() }
+                            showLogoutConfirmDialog = true
                         }
                     )
                 } else {
@@ -1754,19 +1780,14 @@ fun MainScreen(
 
                     QuickActionCircle(Icons.Default.PhotoCamera, "Камера") {
                         showAttachmentMenu = false
-                        try {
-                            val photoFile = File(context.cacheDir, "camera/photo_${System.currentTimeMillis()}.jpg").apply {
-                                parentFile?.mkdirs()
-                            }
-                            val uri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                photoFile
-                            )
-                            tempCameraUri = uri
-                            cameraLauncher.launch(uri)
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Ошибка запуска камеры: ${e.message}", Toast.LENGTH_SHORT).show()
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            launchAttachCamera()
+                        } else {
+                            attachCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                         }
                     }
 
@@ -2056,6 +2077,29 @@ fun MainScreen(
             },
             onRevisionPrompt = { displayPrompt, fullServerPrompt ->
                 viewModel.reviseCanvasDocument(doc, displayPrompt, fullServerPrompt)
+            }
+        )
+    }
+
+    if (showLogoutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirmDialog = false },
+            title = { Text("Выйти из аккаунта?") },
+            text = { Text("Текущая сессия Google будет завершена. Потребуется войти заново.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutConfirmDialog = false
+                        viewModel.logout()
+                    }
+                ) {
+                    Text("Выйти", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirmDialog = false }) {
+                    Text("Отмена")
+                }
             }
         )
     }
