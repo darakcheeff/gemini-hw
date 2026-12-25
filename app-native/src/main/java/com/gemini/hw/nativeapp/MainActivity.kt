@@ -1518,26 +1518,18 @@ fun MainScreen(
 
                             Spacer(modifier = Modifier.width(6.dp))
 
-                            OutlinedTextField(
+                            com.gemini.hw.nativeapp.ui.components.RichContentTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
-                                placeholder = {
-                                    Text(
-                                        if (isTranscribing) "Распознавание речи..." else "Спросить Gemini",
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                placeholder = if (isTranscribing) "Распознавание речи..." else "Спросить Gemini",
+                                onAttachmentReceived = { attachment ->
+                                    viewModel.addAttachment(attachment)
+                                    val label = if (attachment.mimeType.startsWith("image/")) "Изображение вставлено" else "Файл вставлен: ${attachment.name}"
+                                    Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .onFocusChanged { isInputFocused = it.isFocused },
+                                onFocusChange = { isInputFocused = it },
                                 maxLines = 4,
-                                shape = RoundedCornerShape(24.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.surfaceVariant
-                                )
+                                modifier = Modifier.weight(1f)
                             )
 
                             AnimatedVisibility(visible = showVoiceButtons) {
