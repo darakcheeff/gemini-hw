@@ -63,6 +63,7 @@ fun GeminiLiveDialog(
     var currentAmplitude by remember { mutableFloatStateOf(0f) }
     var listenCycleKey by remember { mutableIntStateOf(0) }
     var isSpritzMode by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
 
     val ttsSpokenText by ttsManager.spokenText.collectAsState()
     val ttsSpokenRange by ttsManager.spokenRange.collectAsState()
@@ -91,8 +92,8 @@ fun GeminiLiveDialog(
 
     fun resumeListening(statusText: String = "Слушаю вас...") {
         liveState = LiveState.LISTENING
-        userSubtitle = statusText
-        captureManager.setDucking(false)
+        userSubtitle = if (isMuted) "Микрофон выключен" else statusText
+        captureManager.setDucking(isMuted)
         listenCycleKey++
     }
 
@@ -107,21 +108,27 @@ fun GeminiLiveDialog(
         captureManager.setDucking(true)
         liveState = LiveState.THINKING
         userSubtitle = clean
+        geminiResponseText = ""
+
+        val sessionId = "live_msg_${System.currentTimeMillis()}"
+        ttsManager.startStreamingSession(sessionId) {
+            resumeListening()
+        }
 
         viewModel.sendLiveTextMessage(
             recognizedText = clean,
             onStreamingChunk = { chunk ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = chunk
+                ttsManager.feedStreamingText(chunk)
             },
             onDone = { fullAnswer ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = fullAnswer
-                ttsManager.speak("live_msg_${System.currentTimeMillis()}", fullAnswer) {
-                    resumeListening()
-                }
+                ttsManager.finishStreamingSession(fullAnswer)
             },
             onError = { err ->
+                ttsManager.stop()
                 resumeListening("Ошибка: $err")
             }
         )
@@ -135,6 +142,12 @@ fun GeminiLiveDialog(
         captureManager.setDucking(true)
         liveState = LiveState.THINKING
         userSubtitle = "Распознавание речи..."
+        geminiResponseText = ""
+
+        val sessionId = "live_msg_${System.currentTimeMillis()}"
+        ttsManager.startStreamingSession(sessionId) {
+            resumeListening()
+        }
 
         viewModel.sendLiveAudioMessage(
             audioFile = wavFile,
@@ -142,15 +155,15 @@ fun GeminiLiveDialog(
             onStreamingChunk = { chunk ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = chunk
+                ttsManager.feedStreamingText(chunk)
             },
             onDone = { fullAnswer ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = fullAnswer
-                ttsManager.speak("live_msg_${System.currentTimeMillis()}", fullAnswer) {
-                    resumeListening()
-                }
+                ttsManager.finishStreamingSession(fullAnswer)
             },
             onError = { err ->
+                ttsManager.stop()
                 resumeListening("Ошибка: $err")
             }
         )
@@ -622,54 +635,102 @@ fun GeminiLiveDialog(
                     }
                 }
 
-                // Bottom Action Controls
-                Row(
+                // Bottom Aurora Action Pill (inspired by official Gemini Live)
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(32.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    tonalElevation = 4.dp
                 ) {
-                    Button(
-                        onClick = {
-                            if (liveState == LiveState.LISTENING) {
-                                triggerManualSend()
-                            } else if (liveState == LiveState.SPEAKING) {
-                                ttsManager.stop()
-                                resumeListening()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Icon(
-                            if (liveState == LiveState.LISTENING) Icons.Default.Check else Icons.Default.SkipNext,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (liveState == LiveState.LISTENING) "Отправить" else "Продолжить")
-                    }
-
-                    IconButton(
-                        onClick = {
-                            s3Client.stopSession(sendEnd = false)
-                            captureManager.stopCapture()
-                            ttsManager.stop()
-                            onDismiss()
-                        },
+                    Row(
                         modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color(0xFF4285F4).copy(alpha = if (liveState == LiveState.LISTENING && !isMuted) 0.25f else 0.12f)
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.CallEnd,
-                            contentDescription = "Завершить",
-                            tint = MaterialTheme.colorScheme.onErrorContainer
-                        )
+                        // Mute / Unmute mic
+                        IconButton(
+                            onClick = {
+                                isMuted = !isMuted
+                                captureManager.setDucking(isMuted || liveState != LiveState.LISTENING)
+                                if (liveState == LiveState.LISTENING) {
+                                    userSubtitle = if (isMuted) "Микрофон выключен" else "Слушаю вас..."
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isMuted) MaterialTheme.colorScheme.errorContainer
+                                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                )
+                        ) {
+                            Icon(
+                                if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                contentDescription = if (isMuted) "Включить микрофон" else "Выключить микрофон",
+                                tint = if (isMuted) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        // Primary action: Send now (when listening) / Instant Interrupt (when speaking)
+                        Button(
+                            onClick = {
+                                if (liveState == LiveState.LISTENING && !isMuted) {
+                                    triggerManualSend()
+                                } else if (liveState == LiveState.SPEAKING) {
+                                    ttsManager.stop()
+                                    resumeListening()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (liveState == LiveState.SPEAKING) Color(0xFF3949AB) else MaterialTheme.colorScheme.primary,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(24.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                if (liveState == LiveState.LISTENING) Icons.Default.ArrowUpward else Icons.Default.Stop,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (liveState == LiveState.LISTENING) "Отправить" else "Перебить",
+                                fontSize = 14.sp
+                            )
+                        }
+
+                        // End Live session
+                        IconButton(
+                            onClick = {
+                                s3Client.stopSession(sendEnd = false)
+                                captureManager.stopCapture()
+                                ttsManager.stop()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.errorContainer)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Завершить",
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
                     }
                 }
             }

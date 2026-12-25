@@ -700,9 +700,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: _conversations.value.firstOrNull { it.id == convoId }?.notebookId
 
             try {
-                // Upload local attachments if any (Drive & Photos cloud references skip upload)
+                // Upload local attachments if any.
+                // Drive images use zero-download cloud references (driveId + lh3 URL);
+                // Google Photos (photosMediaKey) transparently fetch from lh3.google.com and upload via Scotty
+                // because legacy StreamGenerate rejects field 8 mediaKey references.
                 val readyAttachments = attachments.map { att ->
-                    if (att.driveId == null && att.photosMediaKey == null && att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()) {
+                    if (!att.photosMediaKey.isNullOrBlank()) {
+                        try {
+                            val accIdx = client.getActiveAccountIndex()
+                            val photoDirectUrl = att.previewUrl?.takeIf { it.startsWith("https://") }
+                                ?: "https://lh3.google.com/u/$accIdx/p/${att.photosMediaKey}=w2048"
+                            val dlRes = client.downloadCloudFileBytes(
+                                fileId = att.photosMediaKey!!,
+                                pageUrl = photoDirectUrl,
+                                directImageUrl = photoDirectUrl,
+                                fallbackMime = att.mimeType.ifBlank { "image/jpeg" }
+                            )
+                            if (dlRes.isSuccess) {
+                                val (bytes, resolvedMime) = dlRes.getOrThrow()
+                                val uploadRes = client.uploadFile(bytes, att.name, resolvedMime)
+                                if (uploadRes.isSuccess) {
+                                    att.copy(
+                                        url = uploadRes.getOrThrow(),
+                                        mimeType = resolvedMime,
+                                        photosMediaKey = null
+                                    )
+                                } else att
+                            } else att
+                        } catch (e: Exception) {
+                            android.util.Log.e("MainViewModel", "Photos fallback upload failed: ${e.message}")
+                            att
+                        }
+                    } else if (att.driveId == null && att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()) {
                         try {
                             val uri = android.net.Uri.parse(att.localUri)
                             val bytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {

@@ -15,6 +15,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -198,8 +200,71 @@ fun MainScreen(
     var dictationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var dictationBaseText by remember { mutableStateOf("") }
     var isVoiceListening by remember { mutableStateOf(false) }
+    var voiceAmplitude by remember { mutableFloatStateOf(0f) }
+    var voicePartialPreview by remember { mutableStateOf("") }
     var showLiveDialog by remember { mutableStateOf(false) }
     val isTranscribing by viewModel.isTranscribing.collectAsState()
+
+    val sendRecognizedVoicePrompt: (String) -> Unit = { recognized ->
+        val clean = recognized.trim()
+        val combined = if (dictationBaseText.isBlank()) clean else "$dictationBaseText $clean".trim()
+        dictationBaseText = ""
+        voicePartialPreview = ""
+        inputText = ""
+        if (combined.isNotBlank()) {
+            viewModel.sendMessage(combined)
+        }
+    }
+
+    val cancelVoiceCapture: () -> Unit = {
+        isVoiceListening = false
+        voicePartialPreview = ""
+        voiceAmplitude = 0f
+        dictationS3.stopSession(sendEnd = false)
+        dictationJob?.cancel()
+        dictationCapture.stopCapture()
+        voiceInputManager.cancelRecording()
+    }
+
+    val finishAndSendVoiceCapture: () -> Unit = {
+        isVoiceListening = false
+        voiceAmplitude = 0f
+        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
+            dictationS3.finishAudioInput()
+            dictationJob?.cancel()
+            dictationCapture.stopCapture()
+            val pending = voicePartialPreview.trim()
+            if (pending.isNotBlank()) {
+                // Safety net: if S3 final doesn't arrive within 1.5s, send the last partial cleanly
+                coroutineScope.launch {
+                    kotlinx.coroutines.delay(1500)
+                    if (voicePartialPreview.trim() == pending && pending.isNotBlank()) {
+                        sendRecognizedVoicePrompt(pending)
+                    }
+                }
+            }
+        } else if (dictationCapture.isActiveCapture) {
+            dictationJob?.cancel()
+            val wavFile = dictationCapture.stopAndFlushWav()
+            if (wavFile != null) {
+                viewModel.transcribeVoiceAudio(
+                    file = wavFile,
+                    mimeType = "audio/wav",
+                    onResult = { recognized -> sendRecognizedVoicePrompt(recognized) },
+                    onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                )
+            }
+        } else {
+            val audioFile = voiceInputManager.stopRecording()
+            if (audioFile != null) {
+                viewModel.transcribeVoiceAudio(
+                    file = audioFile,
+                    onResult = { recognized -> sendRecognizedVoicePrompt(recognized) },
+                    onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                )
+            }
+        }
+    }
 
     val ttsManager = remember { TtsManager(context) }
     val speakingMsgId by ttsManager.speakingMessageId.collectAsState()
@@ -1327,7 +1392,117 @@ fun MainScreen(
                         }
 
                         val showVoiceButtons = (!isInputFocused && inputText.isBlank()) || isVoiceListening
-                        Row(
+                        if (isVoiceListening) {
+                            // Official Gemini-style inline voice recording pill: [ + ] · ||||||| · [ ⏹ ] [ ↑ ]
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                if (voicePartialPreview.isNotBlank()) {
+                                    Text(
+                                        text = voicePartialPreview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .clickable { showAttachmentMenu = true }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Add,
+                                                contentDescription = "Прикрепить файл",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+
+                                        // 9 reactive animated voice equalizer bars
+                                        val barMultipliers = listOf(0.28f, 0.45f, 0.70f, 0.90f, 1.0f, 0.85f, 0.65f, 0.42f, 0.25f)
+                                        val smoothAmp by animateFloatAsState(
+                                            targetValue = voiceAmplitude.coerceIn(0.08f, 1f),
+                                            animationSpec = tween(durationMillis = 90),
+                                            label = "voiceBarAmp"
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(32.dp)
+                                                .padding(horizontal = 12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            barMultipliers.forEach { mult ->
+                                                val barH = (5f + 23f * smoothAmp * mult).dp
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(3.dp)
+                                                        .height(barH)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f))
+                                                )
+                                            }
+                                        }
+
+                                        // Stop / Cancel button [ ⏹ ]
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                                .clickable { cancelVoiceCapture() }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Stop,
+                                                contentDescription = "Отменить запись",
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        // Blue Send immediately button [ ↑ ]
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                                .clickable { finishAndSendVoiceCapture() }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.ArrowUpward,
+                                                contentDescription = "Отправить голосовое",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1356,11 +1531,7 @@ fun MainScreen(
                                 onValueChange = { inputText = it },
                                 placeholder = {
                                     Text(
-                                        when {
-                                            isVoiceListening -> "Говорите..."
-                                            isTranscribing -> "Распознавание речи..."
-                                            else -> "Спросить Gemini"
-                                        },
+                                        if (isTranscribing) "Распознавание речи..." else "Спросить Gemini",
                                         fontSize = 14.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1386,85 +1557,46 @@ fun MainScreen(
                                         modifier = Modifier
                                             .size(38.dp)
                                             .clip(CircleShape)
-                                            .background(
-                                                if (isVoiceListening) MaterialTheme.colorScheme.error
-                                                else MaterialTheme.colorScheme.surfaceVariant
-                                            )
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
                                             .clickable {
                                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                                    if (isVoiceListening) {
-                                                        isVoiceListening = false
-                                                        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
-                                                            dictationS3.finishAudioInput()
-                                                            dictationJob?.cancel()
-                                                            dictationCapture.stopCapture()
-                                                        } else if (dictationCapture.isActiveCapture) {
-                                                            dictationJob?.cancel()
-                                                            val wavFile = dictationCapture.stopAndFlushWav()
-                                                            if (wavFile != null) {
-                                                                viewModel.transcribeVoiceAudio(
-                                                                    file = wavFile,
-                                                                    mimeType = "audio/wav",
-                                                                    onResult = { recognized ->
-                                                                        if (recognized.isNotBlank()) {
-                                                                            inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
-                                                                        }
-                                                                    },
-                                                                    onError = { err ->
-                                                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                                                    }
-                                                                )
-                                                            }
-                                                        } else {
-                                                            val audioFile = voiceInputManager.stopRecording()
-                                                            if (audioFile != null) {
-                                                                viewModel.transcribeVoiceAudio(
-                                                                    file = audioFile,
-                                                                    onResult = { recognized ->
-                                                                        if (recognized.isNotBlank()) {
-                                                                            inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
-                                                                        }
-                                                                    },
-                                                                    onError = { err ->
-                                                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                                                    }
-                                                                )
-                                                            }
-                                                        }
-                                                    } else if (!isTranscribing) {
+                                                    if (!isTranscribing) {
+                                                        focusManager.clearFocus()
+                                                        dictationBaseText = inputText.trim()
+                                                        voicePartialPreview = ""
                                                         if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
-                                                            dictationBaseText = inputText.trim()
                                                             val s3Ok = dictationS3.startSession(
                                                                 language = "ru",
                                                                 onPartialResult = { partial ->
-                                                                    inputText = if (dictationBaseText.isBlank()) partial else "$dictationBaseText $partial"
+                                                                    voicePartialPreview = partial
                                                                 },
                                                                 onFinalResult = { finalText ->
-                                                                    inputText = if (dictationBaseText.isBlank()) finalText else "$dictationBaseText $finalText"
                                                                     isVoiceListening = false
+                                                                    voiceAmplitude = 0f
                                                                     dictationJob?.cancel()
                                                                     dictationCapture.stopCapture()
+                                                                    sendRecognizedVoicePrompt(finalText)
                                                                 },
                                                                 onEndOfSpeech = {
                                                                     dictationS3.finishAudioInput()
                                                                 },
                                                                 onError = { err ->
-                                                                    isVoiceListening = false
-                                                                    dictationJob?.cancel()
-                                                                    dictationCapture.stopCapture()
+                                                                    cancelVoiceCapture()
                                                                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                                                 }
                                                             )
                                                             if (s3Ok && dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
                                                                 isVoiceListening = true
                                                                 dictationJob = coroutineScope.launch {
+                                                                    val rmsJob = launch {
+                                                                        dictationCapture.waveformRmsFlow.collect { amp ->
+                                                                            voiceAmplitude = amp
+                                                                        }
+                                                                    }
                                                                     val vadAutoFinishJob = launch {
                                                                         dictationCapture.completedPhraseWavFlow.collect { wav ->
                                                                             wav.delete()
-                                                                            dictationS3.finishAudioInput()
-                                                                            isVoiceListening = false
-                                                                            dictationCapture.stopCapture()
-                                                                            dictationJob?.cancel()
+                                                                            finishAndSendVoiceCapture()
                                                                         }
                                                                     }
                                                                     try {
@@ -1472,6 +1604,7 @@ fun MainScreen(
                                                                             dictationS3.sendPcmChunk(pcm)
                                                                         }
                                                                     } finally {
+                                                                        rmsJob.cancel()
                                                                         vadAutoFinishJob.cancel()
                                                                     }
                                                                 }
@@ -1483,26 +1616,30 @@ fun MainScreen(
                                                                 if (started) isVoiceListening = true
                                                             }
                                                         } else {
-                                                            // Local VAD mode: auto-stop on natural speech pause via GoogleEndpointer!
+                                                            // Local VAD mode: auto-stop on natural speech pause via GoogleEndpointer and send directly as clean text!
                                                             if (dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
                                                                 isVoiceListening = true
                                                                 dictationJob = coroutineScope.launch {
-                                                                    dictationCapture.completedPhraseWavFlow.collect { wavFile ->
-                                                                        isVoiceListening = false
-                                                                        dictationCapture.stopCapture()
-                                                                        viewModel.transcribeVoiceAudio(
-                                                                            file = wavFile,
-                                                                            mimeType = "audio/wav",
-                                                                            onResult = { recognized ->
-                                                                                if (recognized.isNotBlank()) {
-                                                                                    inputText = if (inputText.isBlank()) recognized else "$inputText $recognized"
-                                                                                }
-                                                                            },
-                                                                            onError = { err ->
-                                                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                                                            }
-                                                                        )
-                                                                        dictationJob?.cancel()
+                                                                    val rmsJob = launch {
+                                                                        dictationCapture.waveformRmsFlow.collect { amp ->
+                                                                            voiceAmplitude = amp
+                                                                        }
+                                                                    }
+                                                                    try {
+                                                                        dictationCapture.completedPhraseWavFlow.collect { wavFile ->
+                                                                            isVoiceListening = false
+                                                                            voiceAmplitude = 0f
+                                                                            dictationCapture.stopCapture()
+                                                                            viewModel.transcribeVoiceAudio(
+                                                                                file = wavFile,
+                                                                                mimeType = "audio/wav",
+                                                                                onResult = { recognized -> sendRecognizedVoicePrompt(recognized) },
+                                                                                onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                                                                            )
+                                                                            dictationJob?.cancel()
+                                                                        }
+                                                                    } finally {
+                                                                        rmsJob.cancel()
                                                                     }
                                                                 }
                                                             }
@@ -1514,9 +1651,9 @@ fun MainScreen(
                                             }
                                     ) {
                                         Icon(
-                                            if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
+                                            Icons.Default.Mic,
                                             contentDescription = "Голосовой ввод",
-                                            tint = if (isVoiceListening) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            tint = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
