@@ -360,6 +360,17 @@ class WebViewGeminiBridge(
                     if (node.nodeType === 3) return node.nodeValue || '';
                     if (node.nodeType !== 1) return '';
                     var tag = node.tagName;
+                    var lower = tag.toLowerCase();
+                    if (lower === 'script' || lower === 'style' || lower === 'svg' || lower === 'mat-icon' ||
+                        lower === 'button' || lower === 'sources-carousel-inline' || lower === 'sources-carousel' ||
+                        lower === 'source-footnote' || lower === 'inline-citation' || lower === 'sup' ||
+                        lower === 'model-thoughts' || lower === 'elicitations-group' || lower === 'elicitation-chip' ||
+                        lower === 'follow-up-chips') {
+                      return '';
+                    }
+                    if (node.getAttribute && (node.getAttribute('role') === 'button' || node.getAttribute('role') === 'tooltip')) {
+                      return '';
+                    }
                     if (tag === 'PRE') {
                       var codeEl = node.querySelector('code');
                       var lang = '';

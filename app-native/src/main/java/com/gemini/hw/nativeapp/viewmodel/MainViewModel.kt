@@ -906,6 +906,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                // After WebView WebChannel finishes streaming, sync canonical server message via hNvQHb
+                // to restore exact <ElicitationsGroup> interactive buttons, citations, links, and responseId/choiceId.
+                if (usedWebChannel &&
+                    lastResponseText.isNotBlank() &&
+                    activeChatSessionToken.get() == requestSessionToken &&
+                    !effectiveConvoId.isNullOrBlank() &&
+                    effectiveConvoId!!.startsWith("c_") &&
+                    !deletedConversationIds.contains(effectiveConvoId!!)
+                ) {
+                    val canonical = client.getConversationMessages(effectiveConvoId!!).getOrNull()
+                    if (!canonical.isNullOrEmpty() &&
+                        activeChatSessionToken.get() == requestSessionToken &&
+                        _currentConversationId.value == effectiveConvoId
+                    ) {
+                        val canonicalLast = canonical.lastOrNull { it.role == MessageRole.MODEL }
+                        if (canonicalLast != null && canonicalLast.text.isNotBlank()) {
+                            lastResponseText = canonicalLast.text
+                            _messages.value = canonical
+                        }
+                    }
+                }
+
                 // If stream ended empty but we have an active conversation ID, pull finished reply via hNvQHb
                 if (lastResponseText.isBlank() &&
                     activeChatSessionToken.get() == requestSessionToken &&
