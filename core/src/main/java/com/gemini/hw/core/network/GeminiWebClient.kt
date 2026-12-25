@@ -690,6 +690,8 @@ class GeminiWebClient(
                                 }
                             }
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("GeminiWebClient", "Error parsing chunk: ${e.message}")
                     }
