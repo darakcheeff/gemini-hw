@@ -201,7 +201,7 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
           ["https://gemini.google.com", ":0", 1, 2, ts, ts, ts],
           null, null, 80, "insert-drive-image", null, null,
           "https://gemini.google.com",
-          null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+          null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
           [1, 1]
         ],
         [
@@ -232,7 +232,7 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
           ["https://gemini.google.com", ":1", 1, 2, ts, ts, ts],
           null, null, 80, "insert-drive-image", null, null,
           "https://gemini.google.com",
-          null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+          null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
           [1, 1]
         ],
         [
