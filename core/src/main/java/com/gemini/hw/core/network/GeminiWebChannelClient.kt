@@ -118,8 +118,13 @@ class GeminiWebChannelClient(
                         readerDone.trySend(null)
                         return@use
                     }
+                    var lineIdx = 0
                     while (isActive && !source.exhausted()) {
                         val line = source.readUtf8Line() ?: break
+                        if (lineIdx < 8) {
+                            Log.d(TAG, "RPC line[$lineIdx]: ${line.take(220)}")
+                        }
+                        lineIdx++
                         if (line.contains("PERMISSION_DENIED") || line.contains("UNAUTHENTICATED")) {
                             Log.w(TAG, "processSession auth/botguard rejected: ${line.take(200)}")
                             readerDone.trySend(IllegalStateException("WebChannel auth error: ${line.take(120)}"))
@@ -239,13 +244,14 @@ class GeminiWebChannelClient(
             if (!receivedAnyText.get()) {
                 throw err ?: IllegalStateException("WebChannel returned no text frames")
             }
-        } catch (e: CancellationException) {
-            readerJob.cancel()
-            throw e
-        } catch (e: Exception) {
-            readerJob.cancel()
-            throw e
-        }
+            } catch (e: CancellationException) {
+                readerJob.cancel()
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "processSession send error: ${e.javaClass.name}: ${e.message}", e)
+                readerJob.cancel()
+                throw e
+            }
     }.flowOn(Dispatchers.IO)
 
     private fun buildInitRequest(

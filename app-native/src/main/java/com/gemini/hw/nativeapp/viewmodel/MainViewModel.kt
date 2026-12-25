@@ -883,7 +883,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        android.util.Log.w("MainViewModel", "WebChannel failed (${e.message}), falling back to StreamGenerate")
+                        android.util.Log.w("MainViewModel", "WebChannel failed (${e.javaClass.simpleName}: ${e.message}), falling back to StreamGenerate", e)
                         usedWebChannel = false
                     }
                 }
