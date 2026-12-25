@@ -20,6 +20,24 @@ enum class VoiceRecognitionMode(val prefValue: String, val title: String, val su
     }
 }
 
+enum class TtsEngineMode(val prefValue: String, val title: String, val subtitle: String) {
+    GEMINI_NEURAL(
+        prefValue = "gemini_neural",
+        title = "Gemini Neural (основной)",
+        subtitle = "Живой нейросетевой голос Google с авто-откатом на системный при отсутствии сети"
+    ),
+    SYSTEM_OFFLINE(
+        prefValue = "system_offline",
+        title = "Системный TTS (резерв / офлайн)",
+        subtitle = "Локальный синтезатор речи Android без обращения к серверу"
+    );
+
+    companion object {
+        fun fromPref(value: String?): TtsEngineMode =
+            entries.firstOrNull { it.prefValue == value } ?: GEMINI_NEURAL
+    }
+}
+
 class VoicePreferences(context: Context) {
     private val prefs = context.getSharedPreferences("gemini_voice_prefs", Context.MODE_PRIVATE)
 
@@ -42,9 +60,17 @@ class VoicePreferences(context: Context) {
         prefs.edit().putBoolean(KEY_VOICE_DEBUG, enabled).apply()
     }
 
+    fun getTtsEngine(): TtsEngineMode =
+        TtsEngineMode.fromPref(prefs.getString(KEY_TTS_ENGINE, TtsEngineMode.GEMINI_NEURAL.prefValue))
+
+    fun setTtsEngine(mode: TtsEngineMode) {
+        prefs.edit().putString(KEY_TTS_ENGINE, mode.prefValue).apply()
+    }
+
     companion object {
         private const val KEY_VOICE_MODE = "voice_mode"
         private const val KEY_VAD_PAUSE_MS = "vad_pause_ms"
         private const val KEY_VOICE_DEBUG = "voice_debug_enabled"
+        private const val KEY_TTS_ENGINE = "tts_engine"
     }
 }

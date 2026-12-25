@@ -1,5 +1,6 @@
 package com.gemini.hw.core.network
 
+import android.util.Base64
 import android.util.Log
 import com.gemini.hw.core.auth.AuthRepository
 import com.gemini.hw.core.model.*
@@ -1618,6 +1619,116 @@ class GeminiWebClient(
             Log.e("GeminiWebClient", "callBatchexecuteRPC $rpcId exception: ${e.message}", e)
             Result.failure(e)
         }
+    }
+
+    /**
+     * Synthesizes natural neural speech using Gemini Web's official ReadAloud RPC (`XqA3Ic`).
+     * Returns Pair(audioBytes, fileExtension) where fileExtension is "ogg", "mp3", "wav", or "m4a".
+     */
+    suspend fun synthesizeSpeech(
+        text: String,
+        languageCode: String? = null
+    ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
+        try {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Empty text for TTS"))
+            }
+            val lang = languageCode ?: if (trimmed.any { it in '\u0400'..'\u04FF' }) "ru-RU" else "en-US"
+            val payload = JSONArray().apply {
+                put(JSONObject.NULL)
+                put(trimmed.take(4000))
+                put(lang)
+                put(JSONObject.NULL)
+                put(2)
+            }.toString()
+
+            val rpcResult = callBatchexecuteRPC("XqA3Ic", payload)
+            if (rpcResult.isFailure) {
+                return@withContext Result.failure(rpcResult.exceptionOrNull() ?: Exception("XqA3Ic failed"))
+            }
+            val innerStr = rpcResult.getOrNull() ?: ""
+            val parsed: Any? = try {
+                when {
+                    innerStr.trimStart().startsWith("[") -> JSONArray(innerStr)
+                    innerStr.trimStart().startsWith("{") -> JSONObject(innerStr)
+                    else -> innerStr
+                }
+            } catch (_: Exception) {
+                innerStr
+            }
+
+            val b64 = findLongestBase64Audio(parsed)
+                ?: return@withContext Result.failure(Exception("XqA3Ic: audio payload not found (len=${innerStr.length})"))
+
+            val cleanB64 = b64.substringAfter("base64,", b64).replace("\\s".toRegex(), "")
+            val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+            if (bytes.size < 64) {
+                return@withContext Result.failure(Exception("XqA3Ic: decoded audio too small (${bytes.size} bytes)"))
+            }
+            val ext = detectAudioExtension(bytes)
+            Log.d("GeminiWebClient", "synthesizeSpeech XqA3Ic ok: ${bytes.size} bytes (.$ext) lang=$lang")
+            Result.success(bytes to ext)
+        } catch (e: Exception) {
+            Log.e("GeminiWebClient", "synthesizeSpeech XqA3Ic error: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun findLongestBase64Audio(node: Any?): String? {
+        var best: String? = null
+        fun visit(item: Any?) {
+            when (item) {
+                is String -> {
+                    val trimmed = item.trim()
+                    val candidate = trimmed.substringAfter("base64,", trimmed)
+                    if (candidate.length >= 120 &&
+                        (best == null || candidate.length > best!!.length) &&
+                        candidate.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' || it == '\n' || it == '\r' }
+                    ) {
+                        best = candidate
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until item.length()) {
+                        visit(item.opt(i))
+                    }
+                }
+                is JSONObject -> {
+                    val keys = item.keys()
+                    while (keys.hasNext()) {
+                        visit(item.opt(keys.next()))
+                    }
+                }
+            }
+        }
+        visit(node)
+        return best
+    }
+
+    private fun detectAudioExtension(bytes: ByteArray): String {
+        if (bytes.size >= 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            // "OggS"
+            if (b0 == 0x4F && b1 == 0x67 && b2 == 0x67 && b3 == 0x53) return "ogg"
+            // "RIFF" (WAV)
+            if (b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46) return "wav"
+            // "ID3" or MP3 frame sync (0xFF 0xE0+)
+            if ((b0 == 0x49 && b1 == 0x44 && b2 == 0x33) || (b0 == 0xFF && (b1 and 0xE0) == 0xE0)) return "mp3"
+            // "fLaC"
+            if (b0 == 0x66 && b1 == 0x4C && b2 == 0x61 && b3 == 0x43) return "flac"
+            // MP4/M4A ftyp at offset 4
+            if (bytes.size >= 8 &&
+                bytes[4] == 'f'.code.toByte() &&
+                bytes[5] == 't'.code.toByte() &&
+                bytes[6] == 'y'.code.toByte() &&
+                bytes[7] == 'p'.code.toByte()
+            ) return "m4a"
+        }
+        return "ogg"
     }
 
     /**

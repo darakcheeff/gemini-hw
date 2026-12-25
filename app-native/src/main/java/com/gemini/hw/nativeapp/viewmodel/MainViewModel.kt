@@ -12,6 +12,7 @@ import com.gemini.hw.core.repository.SavedPrompt
 import com.gemini.hw.core.repository.SavedPromptsRepository
 import com.gemini.hw.nativeapp.GeminiApp
 import com.gemini.hw.nativeapp.audio.GoogleS3StreamingSttClient
+import com.gemini.hw.nativeapp.audio.TtsEngineMode
 import com.gemini.hw.nativeapp.audio.VoicePreferences
 import com.gemini.hw.nativeapp.audio.VoiceRecognitionMode
 import kotlinx.coroutines.CancellationException
@@ -41,6 +42,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _voiceDebugEnabled = MutableStateFlow(voicePrefs.isVoiceDebugEnabled())
     val voiceDebugEnabled: StateFlow<Boolean> = _voiceDebugEnabled.asStateFlow()
 
+    private val _ttsEngine = MutableStateFlow(voicePrefs.getTtsEngine())
+    val ttsEngine: StateFlow<TtsEngineMode> = _ttsEngine.asStateFlow()
+
     fun setVoiceMode(mode: VoiceRecognitionMode) {
         voicePrefs.setVoiceMode(mode)
         _voiceMode.value = mode
@@ -54,6 +58,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setVoiceDebugEnabled(enabled: Boolean) {
         voicePrefs.setVoiceDebugEnabled(enabled)
         _voiceDebugEnabled.value = enabled
+    }
+
+    fun setTtsEngine(mode: TtsEngineMode) {
+        voicePrefs.setTtsEngine(mode)
+        _ttsEngine.value = mode
     }
 
     fun createS3StreamingClient(): GoogleS3StreamingSttClient = GoogleS3StreamingSttClient(client)

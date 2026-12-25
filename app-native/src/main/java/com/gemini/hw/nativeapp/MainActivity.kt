@@ -188,7 +188,8 @@ fun MainScreen(
     val voiceMode by viewModel.voiceMode.collectAsState()
     val vadPauseMs by viewModel.vadPauseMs.collectAsState()
     val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
-    var showVoiceSettingsDialog by remember { mutableStateOf(false) }
+    val ttsEngine by viewModel.ttsEngine.collectAsState()
+    var showSettingsDialog by remember { mutableStateOf(false) }
     val dictationCapture = remember(vadPauseMs, voiceDebugEnabled) {
         com.gemini.hw.nativeapp.audio.HybridVoiceCaptureManager(
             context = context,
@@ -266,7 +267,10 @@ fun MainScreen(
         }
     }
 
-    val ttsManager = remember { TtsManager(context) }
+    val ttsManager = remember {
+        val app = context.applicationContext as GeminiApp
+        TtsManager(context, app.geminiWebClient)
+    }
     val speakingMsgId by ttsManager.speakingMessageId.collectAsState()
 
     DisposableEffect(Unit) {
@@ -870,24 +874,12 @@ fun MainScreen(
                     }
                 )
                 NavigationDrawerItem(
-                    label = {
-                        Column {
-                            Text("Настройки голоса")
-                            Text(
-                                text = if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING)
-                                    "Потоковый S3 (как в браузере)"
-                                else
-                                    "Локальный VAD (${vadPauseMs} мс)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    icon = { Icon(Icons.Default.SettingsVoice, contentDescription = null) },
+                    label = { Text("Настройки") },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     selected = false,
                     onClick = {
                         coroutineScope.launch { drawerState.close() }
-                        showVoiceSettingsDialog = true
+                        showSettingsDialog = true
                     }
                 )
                 if (isLoggedIn) {
@@ -2107,84 +2099,33 @@ fun MainScreen(
         )
     }
 
-    if (showVoiceSettingsDialog) {
-        AlertDialog(
-            onDismissRequest = { showVoiceSettingsDialog = false },
-            title = { Text("Настройки голосового ввода") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.entries.forEach { mode ->
-                        val selected = voiceMode == mode
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { viewModel.setVoiceMode(mode) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
-                                    selected = selected,
-                                    onClick = { viewModel.setVoiceMode(mode) }
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text(mode.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                                    Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    Text(
-                        "Пауза для авто-отправки (Локальный VAD): $vadPauseMs мс",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(400, 600, 900, 1200).forEach { ms ->
-                            FilterChip(
-                                selected = vadPauseMs == ms,
-                                onClick = { viewModel.setVadPauseMs(ms) },
-                                label = { Text("${ms}", fontSize = 12.sp) }
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Отладка голоса (WAV + лог)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                "Показывает RMS/пороги в Live и сохраняет аудио в files/voice_debug/",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = voiceDebugEnabled,
-                            onCheckedChange = { viewModel.setVoiceDebugEnabled(it) }
-                        )
-                    }
-                }
+    if (showSettingsDialog) {
+        com.gemini.hw.nativeapp.ui.components.SettingsDialog(
+            ttsEngine = ttsEngine,
+            onTtsEngineSelected = { viewModel.setTtsEngine(it) },
+            isTestingVoice = speakingMsgId == "__settings_voice_test__",
+            onTestVoiceClick = {
+                ttsManager.speak(
+                    "__settings_voice_test__",
+                    "Привет! Это проверка голоса Gemini. Так я буду отвечать тебе в режиме Live."
+                )
             },
-            confirmButton = {
-                TextButton(onClick = { showVoiceSettingsDialog = false }) {
-                    Text("Готово")
+            voiceMode = voiceMode,
+            onVoiceModeSelected = { viewModel.setVoiceMode(it) },
+            vadPauseMs = vadPauseMs,
+            onVadPauseSelected = { viewModel.setVadPauseMs(it) },
+            voiceDebugEnabled = voiceDebugEnabled,
+            onVoiceDebugChanged = { viewModel.setVoiceDebugEnabled(it) },
+            savedPromptsCount = savedPrompts.size,
+            onOpenSavedPrompts = {
+                showSettingsDialog = false
+                showSavedPromptsDialog = true
+            },
+            onDismiss = {
+                if (speakingMsgId == "__settings_voice_test__") {
+                    ttsManager.stop()
                 }
+                showSettingsDialog = false
             }
         )
     }
