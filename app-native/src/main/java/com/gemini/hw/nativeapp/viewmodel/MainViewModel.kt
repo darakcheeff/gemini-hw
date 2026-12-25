@@ -27,7 +27,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as GeminiApp
     private val authRepository: AuthRepository = app.authRepository
     private val client: GeminiWebClient = app.geminiWebClient
-    private val webChannelClient = com.gemini.hw.core.network.GeminiWebChannelClient(client)
+    private val webViewBridge = com.gemini.hw.nativeapp.network.WebViewGeminiBridge(application, client)
     private val audioRecorder: AudioRecorder = AudioRecorder(application)
     val gemsAndSparkRepo: GemsAndSparkRepository = app.gemsAndSparkRepository
     val savedPromptsRepo: SavedPromptsRepository = app.savedPromptsRepository
@@ -52,6 +52,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setUseWebChannel(enabled: Boolean) {
         uiPrefs.edit().putBoolean("use_webchannel", enabled).apply()
         _useWebChannel.value = enabled
+        if (enabled) webViewBridge.prewarm()
     }
 
     fun setVoiceMode(mode: VoiceRecognitionMode) {
@@ -230,6 +231,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         loadInitialData()
+        if (_useWebChannel.value && authRepository.hasValidSession()) {
+            webViewBridge.prewarm()
+        }
     }
 
     fun loadInitialData() {
@@ -291,6 +295,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         generationJob?.cancel()
         authRepository.setActiveAccountIndex(index)
         client.resetSessionCacheForAccountSwitch()
+        webViewBridge.resetForAccountSwitch()
         _currentConversationId.value = null
         _currentNotebook.value = null
         _messages.value = emptyList()
@@ -868,14 +873,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 var usedWebChannel = false
-                if (_useWebChannel.value && !_isCanvasMode.value && currentNotebookId == null && parentMessageId == null) {
+                if (_useWebChannel.value && !_isCanvasMode.value && currentNotebookId == null && parentMessageId == null && readyAttachments.isEmpty()) {
                     try {
-                        webChannelClient.sendMessageStream(
+                        webViewBridge.sendMessageStream(
                             conversationId = convoId,
                             prompt = prompt,
-                            modelId = modelId,
-                            attachments = readyAttachments,
-                            thinkingLevel = _thinkingLevel.value
+                            modelId = modelId
                         ).collect { responseMsg ->
                             usedWebChannel = true
                             handleChunk(responseMsg)
@@ -883,7 +886,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        android.util.Log.w("MainViewModel", "WebChannel failed (${e.javaClass.simpleName}: ${e.message}), falling back to StreamGenerate", e)
+                        android.util.Log.w("MainViewModel", "WebChannel bridge failed (${e.javaClass.simpleName}: ${e.message}), falling back to StreamGenerate", e)
                         usedWebChannel = false
                     }
                 }
@@ -1303,9 +1306,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
+        webViewBridge.resetForAccountSwitch()
         authRepository.logout()
         _messages.value = emptyList()
         _conversations.value = emptyList()
         _currentConversationId.value = null
+    }
+
+    override fun onCleared() {
+        webViewBridge.resetForAccountSwitch()
+        super.onCleared()
     }
 }

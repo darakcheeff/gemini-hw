@@ -299,6 +299,7 @@ class GeminiWebClient(
             val bl = obj.optString("cfb2h", "")
             val push = obj.optString("qKIAYe", "")
             val pctx = obj.optString("Ylro7b", "")
+            val pi9 = obj.optString("PI9WOb", "")
             if (snlm.isNotBlank()) {
                 cachedSnlm0e = snlm
                 authRepository.saveSnlm0eToken(snlm)
@@ -307,6 +308,7 @@ class GeminiWebClient(
             if (bl.startsWith("boq_gemini-web-uiserver")) cachedBuildLabel = bl
             if (push.isNotBlank()) cachedPushId = push
             if (pctx.isNotBlank()) cachedPctx = pctx
+            if (pi9.isNotBlank()) cachedServerToken = pi9
             snlm.isNotBlank() && cachedBuildLabel != null
         } catch (_: Exception) {
             false
@@ -2541,7 +2543,7 @@ class GeminiWebClient(
         private val PATTERN_SPEECH_API_KEY = Pattern.compile("\"VVlN6d\":\"(AIzaSy[^\"]+)\"")
         const val DEFAULT_SPEECH_API_KEY = "AIzaSyD6n9asBjvx1yBHfhFhfw_kpS9Faq0BZHM"
         private val PATTERN_WEBCHANNEL_API_KEY = Pattern.compile("\"d2zJAe\":\"(AIzaSy[^\"]+)\"")
-        private val PATTERN_SERVER_TOKEN = Pattern.compile("\"TSDtV\":\"\\{\\\\\"token\\\\\":\\\\\"([^\"]+)\\\\\"")
+        private val PATTERN_SERVER_TOKEN = Pattern.compile("\"PI9WOb\":\"([^\"]{20,})\"")
 
         fun resolveFileType(mimeType: String, fileName: String): Int {
             val m = mimeType.lowercase().trim()

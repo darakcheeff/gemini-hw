@@ -386,7 +386,6 @@ class GeminiWebChannelClient(
                 }
             }
             writeVarint(80, 1)
-            writeVarint(81, 1)
             writeVarint(92, 1)
             writeVarint(97, 0)
             writeVarint(99, 1)
