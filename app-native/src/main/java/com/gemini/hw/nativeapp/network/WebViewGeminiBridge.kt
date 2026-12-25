@@ -181,20 +181,20 @@ class WebViewGeminiBridge(
     ): Flow<ChatMessage> = callbackFlow {
         val messageId = "m_" + System.currentTimeMillis()
         val accountIndex = geminiClient.getActiveAccountIndex()
-        val targetUrl = if (!conversationId.isNullOrBlank() && conversationId.startsWith("c_")) {
-            "${appBaseUrl(accountIndex)}/${conversationId.removePrefix("c_").let { "c_$it" }}"
+        val rawCid = conversationId?.trim()?.removePrefix("c_").orEmpty()
+        val targetUrl = if (rawCid.isNotBlank()) {
+            "${appBaseUrl(accountIndex)}/$rawCid"
         } else {
             appBaseUrl(accountIndex)
         }
 
         val wv = withContext(Dispatchers.Main) { ensureWebView() }
 
-        // Navigate only if needed (new chat while currently inside an old chat, or different conversationId)
+        // Navigate only if needed (Gemini web URLs are /app/<hex>, WITHOUT the "c_" prefix)
         val curUrl = withContext(Dispatchers.Main) { wv.url.orEmpty() }
         val needsNav = when {
-            !conversationId.isNullOrBlank() && conversationId.startsWith("c_") ->
-                !curUrl.contains(conversationId)
-            curUrl.contains("/app/c_") -> true
+            rawCid.isNotBlank() -> !curUrl.contains("/app/$rawCid")
+            curUrl.matches(Regex(""".*/app/[0-9a-fA-F]{10,}.*""")) -> true
             curUrl.isBlank() || !curUrl.contains("gemini.google.com") -> true
             else -> false
         }
@@ -203,6 +203,11 @@ class WebViewGeminiBridge(
             withContext(Dispatchers.Main) {
                 isPageReady.set(false)
                 wv.loadUrl(targetUrl)
+            }
+            // Wait for the new page to actually start/finish loading so we never send into the dying old DOM
+            val navStart = System.currentTimeMillis()
+            while (!isPageReady.get() && (System.currentTimeMillis() - navStart) < EDITOR_WAIT_TIMEOUT_MS) {
+                delay(120)
             }
         }
 
