@@ -1,6 +1,12 @@
 package com.gemini.hw.nativeapp.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,6 +70,19 @@ fun GeminiLiveDialog(
     var listenCycleKey by remember { mutableIntStateOf(0) }
     var isSpritzMode by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
+    var isCameraEnabled by remember { mutableStateOf(false) }
+    var useFrontCamera by remember { mutableStateOf(false) }
+    var showCaptions by remember { mutableStateOf(true) }
+    val cameraController = remember { LiveCameraController() }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            isCameraEnabled = true
+        } else {
+            Toast.makeText(context, "Нет разрешения на доступ к камере", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val ttsSpokenText by ttsManager.spokenText.collectAsState()
     val ttsSpokenRange by ttsManager.spokenRange.collectAsState()
@@ -111,12 +130,14 @@ fun GeminiLiveDialog(
         geminiResponseText = ""
 
         val sessionId = "live_msg_${System.currentTimeMillis()}"
+        val frameFile = if (isCameraEnabled) cameraController.captureFrameFile(context) else null
         ttsManager.startStreamingSession(sessionId) {
             resumeListening()
         }
 
         viewModel.sendLiveTextMessage(
             recognizedText = clean,
+            cameraFrameFile = frameFile,
             onStreamingChunk = { chunk ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = chunk
@@ -145,6 +166,7 @@ fun GeminiLiveDialog(
         geminiResponseText = ""
 
         val sessionId = "live_msg_${System.currentTimeMillis()}"
+        val frameFile = if (isCameraEnabled) cameraController.captureFrameFile(context) else null
         ttsManager.startStreamingSession(sessionId) {
             resumeListening()
         }
@@ -152,6 +174,7 @@ fun GeminiLiveDialog(
         viewModel.sendLiveAudioMessage(
             audioFile = wavFile,
             mimeType = "audio/wav",
+            cameraFrameFile = frameFile,
             onStreamingChunk = { chunk ->
                 liveState = LiveState.SPEAKING
                 geminiResponseText = chunk
@@ -300,93 +323,221 @@ fun GeminiLiveDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.surface
+            color = if (isCameraEnabled) Color.Black else MaterialTheme.colorScheme.surface
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Top Bar with live engine switcher chip
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Full-screen Camera2 preview behind Live controls (matches official Honor/Android Gemini Live)
+                if (isCameraEnabled) {
+                    LiveCameraPreview(
+                        controller = cameraController,
+                        useFrontCamera = useFrontCamera,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Subtle top/bottom gradient scrims for readability
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                                )
+                            )
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(26.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Gemini Live",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
-                                    "Потоковый S3 (как в браузере)"
-                                } else {
-                                    val neural = if (captureManager.isNeuralEngineActive) "GoogleEndpointer" else "Адаптивный VAD"
-                                    "Локальный VAD • $neural (${vadPauseMs} мс)"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FilterChip(
-                            selected = activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING,
-                            onClick = {
-                                val next = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
-                                    VoiceRecognitionMode.LOCAL_VAD_GEMINI
-                                } else {
-                                    VoiceRecognitionMode.GOOGLE_S3_STREAMING
+                    // Top Bar — Honor floating translucent controls when camera is ON
+                    if (isCameraEnabled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Subtle mode chip on left
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.45f),
+                                onClick = {
+                                    val next = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                        VoiceRecognitionMode.LOCAL_VAD_GEMINI
+                                    } else {
+                                        VoiceRecognitionMode.GOOGLE_S3_STREAMING
+                                    }
+                                    viewModel.setVoiceMode(next)
+                                    activeMode = next
+                                    s3Client.stopSession(sendEnd = false)
+                                    if (liveState == LiveState.LISTENING) listenCycleKey++
                                 }
-                                viewModel.setVoiceMode(next)
-                                activeMode = next
-                                s3Client.stopSession(sendEnd = false)
-                                if (liveState == LiveState.LISTENING) {
-                                    listenCycleKey++
-                                }
-                            },
-                            label = {
+                            ) {
                                 Text(
-                                    if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) "S3" else "VAD",
+                                    text = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) "S3" else "VAD",
+                                    color = Color.White,
                                     fontSize = 12.sp,
-                                    maxLines = 1
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 )
                             }
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        IconButton(
-                            onClick = {
-                                s3Client.stopSession(sendEnd = false)
-                                captureManager.stopCapture()
-                                ttsManager.stop()
-                                onDismiss()
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // Flip Camera button
+                                IconButton(
+                                    onClick = { useFrontCamera = !useFrontCamera },
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.5f))
+                                ) {
+                                    Icon(
+                                        Icons.Default.Cameraswitch,
+                                        contentDescription = "Переключить камеру",
+                                        tint = Color.White
+                                    )
+                                }
+
+                                // Translucent pill: Captions (CC) + Close
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.5f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = { showCaptions = !showCaptions },
+                                            modifier = Modifier.size(42.dp)
+                                        ) {
+                                            Icon(
+                                                if (showCaptions) Icons.Default.ClosedCaption else Icons.Default.ClosedCaptionOff,
+                                                contentDescription = "Субтитры",
+                                                tint = if (showCaptions) Color.White else Color.White.copy(alpha = 0.55f)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                isCameraEnabled = false
+                                                s3Client.stopSession(sendEnd = false)
+                                                captureManager.stopCapture()
+                                                ttsManager.stop()
+                                                onDismiss()
+                                            },
+                                            modifier = Modifier.size(42.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Закрыть",
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                        }
+                    } else {
+                        // Standard top bar with live engine switcher chip
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Закрыть")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Gemini Live",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                            "Потоковый S3 (как в браузере)"
+                                        } else {
+                                            val neural = if (captureManager.isNeuralEngineActive) "GoogleEndpointer" else "Адаптивный VAD"
+                                            "Локальный VAD • $neural (${vadPauseMs} мс)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(
+                                    selected = activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING,
+                                    onClick = {
+                                        val next = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                            VoiceRecognitionMode.LOCAL_VAD_GEMINI
+                                        } else {
+                                            VoiceRecognitionMode.GOOGLE_S3_STREAMING
+                                        }
+                                        viewModel.setVoiceMode(next)
+                                        activeMode = next
+                                        s3Client.stopSession(sendEnd = false)
+                                        if (liveState == LiveState.LISTENING) {
+                                            listenCycleKey++
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) "S3" else "VAD",
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                IconButton(
+                                    onClick = {
+                                        isCameraEnabled = false
+                                        s3Client.stopSession(sendEnd = false)
+                                        captureManager.stopCapture()
+                                        ttsManager.stop()
+                                        onDismiss()
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Закрыть")
+                                }
+                            }
                         }
                     }
-                }
 
                 if (voiceDebugEnabled && debugTelemetry.isNotBlank()) {
                     Surface(
@@ -470,178 +621,195 @@ fun GeminiLiveDialog(
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(vertical = 8.dp),
-                    verticalArrangement = if (isShowingAnswer) Arrangement.Top else Arrangement.Center
+                    verticalArrangement = when {
+                        isCameraEnabled -> Arrangement.Bottom
+                        isShowingAnswer -> Arrangement.Top
+                        else -> Arrangement.Center
+                    }
                 ) {
-                    val orbScale = when (liveState) {
-                        LiveState.LISTENING -> (1f + currentAmplitude * 0.4f) * idlePulse
-                        LiveState.THINKING -> idlePulse * 0.95f
-                        LiveState.SPEAKING -> 1.04f * idlePulse
+                    if (!isCameraEnabled) {
+                        val orbScale = when (liveState) {
+                            LiveState.LISTENING -> (1f + currentAmplitude * 0.4f) * idlePulse
+                            LiveState.THINKING -> idlePulse * 0.95f
+                            LiveState.SPEAKING -> 1.04f * idlePulse
+                        }
+
+                        val gradientColors = when (liveState) {
+                            LiveState.LISTENING -> listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.tertiary
+                            )
+                            LiveState.THINKING -> listOf(
+                                MaterialTheme.colorScheme.secondary,
+                                MaterialTheme.colorScheme.outline
+                            )
+                            LiveState.SPEAKING -> listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.secondary
+                            )
+                        }
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(orbSize)
+                                .scale(orbScale)
+                                .clip(CircleShape)
+                                .background(Brush.radialGradient(gradientColors))
+                                .clickable {
+                                    if (liveState == LiveState.LISTENING) {
+                                        triggerManualSend()
+                                    }
+                                }
+                        ) {
+                            Icon(
+                                imageVector = when (liveState) {
+                                    LiveState.LISTENING -> Icons.Default.Mic
+                                    LiveState.THINKING -> Icons.Default.HourglassEmpty
+                                    LiveState.SPEAKING -> Icons.Default.VolumeUp
+                                },
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(if (isShowingAnswer) 10.dp else 24.dp))
                     }
 
-                    val gradientColors = when (liveState) {
-                        LiveState.LISTENING -> listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.tertiary
-                        )
-                        LiveState.THINKING -> listOf(
-                            MaterialTheme.colorScheme.secondary,
-                            MaterialTheme.colorScheme.outline
-                        )
-                        LiveState.SPEAKING -> listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.secondary
-                        )
-                    }
+                    if (!isCameraEnabled || showCaptions) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when (liveState) {
+                                    LiveState.LISTENING -> if (isCameraEnabled) "Камера активна • Слушаю..." else "Слушаю вас..."
+                                    LiveState.THINKING -> "Gemini думает..."
+                                    LiveState.SPEAKING -> "Gemini говорит..."
+                                },
+                                style = if (isShowingAnswer || isCameraEnabled) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCameraEnabled) Color.White else MaterialTheme.colorScheme.primary,
+                                textAlign = if (isShowingAnswer || isCameraEnabled) TextAlign.Start else TextAlign.Center,
+                                modifier = if (isShowingAnswer) Modifier.weight(1f) else Modifier.fillMaxWidth()
+                            )
+                            if (isShowingAnswer && !isCameraEnabled) {
+                                FilterChip(
+                                    selected = isSpritzMode,
+                                    onClick = { isSpritzMode = !isSpritzMode },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Speed,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text("Spritz", fontSize = 12.sp) }
+                                )
+                            }
+                        }
 
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(orbSize)
-                            .scale(orbScale)
-                            .clip(CircleShape)
-                            .background(Brush.radialGradient(gradientColors))
-                            .clickable {
-                                if (liveState == LiveState.LISTENING) {
-                                    triggerManualSend()
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (isShowingAnswer && isSpritzMode && !isCameraEnabled) {
+                            // Spritz RSVP single-word display with ORP letter & red triangle underneath
+                            val currentWord = remember(ttsSpokenRange, ttsSpokenText, fallbackWordIdx, responseWords) {
+                                val r = ttsSpokenRange
+                                if (r != null && r.first >= 0 && r.last < ttsSpokenText.length) {
+                                    ttsSpokenText.substring(r.first, r.last + 1).trim()
+                                } else {
+                                    responseWords.getOrElse(fallbackWordIdx.coerceIn(0, (responseWords.size - 1).coerceAtLeast(0))) { "" }
                                 }
                             }
-                    ) {
-                        Icon(
-                            imageVector = when (liveState) {
-                                LiveState.LISTENING -> Icons.Default.Mic
-                                LiveState.THINKING -> Icons.Default.HourglassEmpty
-                                LiveState.SPEAKING -> Icons.Default.VolumeUp
-                            },
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(if (isShowingAnswer) 10.dp else 24.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = when (liveState) {
-                                LiveState.LISTENING -> "Слушаю вас..."
-                                LiveState.THINKING -> "Gemini думает..."
-                                LiveState.SPEAKING -> "Gemini говорит..."
-                            },
-                            style = if (isShowingAnswer) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            textAlign = if (isShowingAnswer) TextAlign.Start else TextAlign.Center,
-                            modifier = if (isShowingAnswer) Modifier.weight(1f) else Modifier.fillMaxWidth()
-                        )
-                        if (isShowingAnswer) {
-                            FilterChip(
-                                selected = isSpritzMode,
-                                onClick = { isSpritzMode = !isSpritzMode },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Default.Speed,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                label = { Text("Spritz", fontSize = 12.sp) }
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    if (isShowingAnswer && isSpritzMode) {
-                        // Spritz RSVP single-word display with ORP letter & red triangle underneath
-                        val currentWord = remember(ttsSpokenRange, ttsSpokenText, fallbackWordIdx, responseWords) {
-                            val r = ttsSpokenRange
-                            if (r != null && r.first >= 0 && r.last < ttsSpokenText.length) {
-                                ttsSpokenText.substring(r.first, r.last + 1).trim()
-                            } else {
-                                responseWords.getOrElse(fallbackWordIdx.coerceIn(0, (responseWords.size - 1).coerceAtLeast(0))) { "" }
-                            }
-                        }
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            ),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            SpritzWordView(
-                                word = currentWord,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 16.dp)
-                            )
-                        }
-                    } else if (isShowingAnswer) {
-                        // Wide, left-aligned, auto-scrolling response card
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            ),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(16.dp)
-                                    .verticalScroll(responseScrollState)
-                            ) {
-                                Text(
-                                    text = cleanDisplayResponse,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    lineHeight = 24.sp,
-                                    textAlign = TextAlign.Start,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    } else {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 160.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            ),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Column(
+                            Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(16.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .weight(1f),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                ),
+                                shape = RoundedCornerShape(16.dp)
                             ) {
-                                Text(
-                                    text = userSubtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.Center,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                SpritzWordView(
+                                    word = currentWord,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 16.dp)
                                 )
+                            }
+                        } else if (isShowingAnswer) {
+                            // Wide, left-aligned, auto-scrolling response card
+                            Card(
+                                modifier = if (isCameraEnabled) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                } else {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isCameraEnabled) Color.Black.copy(alpha = 0.62f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                ),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp)
+                                        .verticalScroll(responseScrollState)
+                                ) {
+                                    Text(
+                                        text = cleanDisplayResponse,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        lineHeight = 23.sp,
+                                        textAlign = TextAlign.Start,
+                                        color = if (isCameraEnabled) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        } else {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = if (isCameraEnabled) 100.dp else 160.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isCameraEnabled) Color.Black.copy(alpha = 0.55f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                ),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = userSubtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        textAlign = TextAlign.Center,
+                                        color = if (isCameraEnabled) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // Bottom Aurora Action Pill (inspired by official Gemini Live)
+                // Bottom Aurora Action Pill (matches official Honor/Android Gemini Live)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp),
                     shape = RoundedCornerShape(32.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    color = if (isCameraEnabled) Color.Black.copy(alpha = 0.62f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                     tonalElevation = 4.dp
                 ) {
                     Row(
@@ -651,14 +819,48 @@ fun GeminiLiveDialog(
                                 Brush.verticalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        Color(0xFF4285F4).copy(alpha = if (liveState == LiveState.LISTENING && !isMuted) 0.25f else 0.12f)
+                                        Color(0xFF4285F4).copy(alpha = if (liveState == LiveState.LISTENING && !isMuted) 0.30f else 0.14f)
                                     )
                                 )
                             )
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Camera toggle (ONLY inside running Live mode)
+                        IconButton(
+                            onClick = {
+                                if (isCameraEnabled) {
+                                    isCameraEnabled = false
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        isCameraEnabled = true
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        isCameraEnabled -> Color.White.copy(alpha = 0.25f)
+                                        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                    }
+                                )
+                        ) {
+                            Icon(
+                                if (isCameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                contentDescription = if (isCameraEnabled) "Выключить камеру" else "Включить камеру",
+                                tint = if (isCameraEnabled) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
                         // Mute / Unmute mic
                         IconButton(
                             onClick = {
@@ -672,14 +874,21 @@ fun GeminiLiveDialog(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isMuted) MaterialTheme.colorScheme.errorContainer
-                                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                    when {
+                                        isMuted -> MaterialTheme.colorScheme.errorContainer
+                                        isCameraEnabled -> Color.White.copy(alpha = 0.14f)
+                                        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                    }
                                 )
                         ) {
                             Icon(
                                 if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
                                 contentDescription = if (isMuted) "Включить микрофон" else "Выключить микрофон",
-                                tint = if (isMuted) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                tint = when {
+                                    isMuted -> MaterialTheme.colorScheme.onErrorContainer
+                                    isCameraEnabled -> Color.White
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
                             )
                         }
 
@@ -698,7 +907,7 @@ fun GeminiLiveDialog(
                                 contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(24.dp),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                         ) {
                             Icon(
                                 if (liveState == LiveState.LISTENING) Icons.Default.ArrowUpward else Icons.Default.Stop,
@@ -708,13 +917,14 @@ fun GeminiLiveDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 if (liveState == LiveState.LISTENING) "Отправить" else "Перебить",
-                                fontSize = 14.sp
+                                fontSize = 13.sp
                             )
                         }
 
                         // End Live session
                         IconButton(
                             onClick = {
+                                isCameraEnabled = false
                                 s3Client.stopSession(sendEnd = false)
                                 captureManager.stopCapture()
                                 ttsManager.stop()
@@ -733,6 +943,7 @@ fun GeminiLiveDialog(
                         }
                     }
                 }
+            }
             }
         }
     }

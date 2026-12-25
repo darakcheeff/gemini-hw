@@ -925,27 +925,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun uploadLiveCameraFrame(cameraFrameFile: java.io.File?): List<Attachment> {
+        if (cameraFrameFile == null || !cameraFrameFile.exists()) return emptyList()
+        return try {
+            val bytes = cameraFrameFile.readBytes()
+            val uploadRes = client.uploadFile(bytes, cameraFrameFile.name, "image/jpeg")
+            val serverPath = uploadRes.getOrNull()
+            if (!serverPath.isNullOrBlank()) {
+                listOf(
+                    Attachment(
+                        id = "live_cam_${System.currentTimeMillis()}",
+                        name = cameraFrameFile.name,
+                        mimeType = "image/jpeg",
+                        localPath = cameraFrameFile.absolutePath,
+                        serverPath = serverPath,
+                        sizeBytes = bytes.size.toLong()
+                    )
+                )
+            } else {
+                android.util.Log.w("MainViewModel", "Live camera upload failed: ${uploadRes.exceptionOrNull()?.message}")
+                emptyList()
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("MainViewModel", "Live camera upload exception: ${e.message}", e)
+            emptyList()
+        }
+    }
+
     fun sendLiveAudioMessage(
         audioFile: java.io.File,
         @Suppress("UNUSED_PARAMETER") prompt: String = "",
         mimeType: String = "audio/mp4",
+        cameraFrameFile: java.io.File? = null,
         onStreamingChunk: (String) -> Unit,
         onDone: (String) -> Unit,
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
             val userMsgId = "live_u_" + System.currentTimeMillis()
+            val localAttachments = if (cameraFrameFile != null && cameraFrameFile.exists()) {
+                listOf(
+                    Attachment(
+                        id = "live_cam_${System.currentTimeMillis()}",
+                        name = cameraFrameFile.name,
+                        mimeType = "image/jpeg",
+                        localPath = cameraFrameFile.absolutePath,
+                        sizeBytes = cameraFrameFile.length()
+                    )
+                )
+            } else emptyList()
             val userMsg = ChatMessage(
                 id = userMsgId,
                 conversationId = _currentConversationId.value ?: "new",
                 role = MessageRole.USER,
-                text = "🎤 Распознавание речи..."
+                text = "🎤 Распознавание речи...",
+                attachments = localAttachments
             )
             _messages.value = _messages.value + userMsg
 
             try {
                 val bytes = audioFile.readBytes()
                 if (bytes.size < 3000) {
+                    cameraFrameFile?.delete()
                     _messages.value = _messages.value.filterNot { it.id == userMsgId }
                     onError("Запись слишком короткая")
                     return@launch
@@ -964,6 +1005,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lower.contains("no audio") ||
                     lower.contains("audio file")
                 if (looksLikeRefusal) {
+                    cameraFrameFile?.delete()
                     _messages.value = _messages.value.filterNot { it.id == userMsgId }
                     onError("Не удалось распознать речь, попробуйте ещё раз")
                     return@launch
@@ -974,9 +1016,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (m.id == userMsgId) m.copy(text = tText) else m
                 }
 
-                // 2. Send clean recognized text to the active conversation (preserves full chat history)
-                dispatchLiveTextInternal(tText, userMsgId, onStreamingChunk, onDone, onError)
+                val uploadedAttachments = uploadLiveCameraFrame(cameraFrameFile)
+
+                // 2. Send clean recognized text (+ optional live camera frame) to the active conversation
+                dispatchLiveTextInternal(tText, userMsgId, uploadedAttachments, onStreamingChunk, onDone, onError)
             } catch (e: Exception) {
+                cameraFrameFile?.delete()
                 _messages.value = _messages.value.filterNot { it.id == userMsgId }
                 onError(e.message ?: "Ошибка")
             } finally {
@@ -991,27 +1036,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun sendLiveTextMessage(
         recognizedText: String,
+        cameraFrameFile: java.io.File? = null,
         onStreamingChunk: (String) -> Unit,
         onDone: (String) -> Unit,
         onError: (String) -> Unit
     ) {
         val cleanText = recognizedText.trim()
         if (cleanText.isBlank()) {
+            cameraFrameFile?.delete()
             onError("Пустой текст речи")
             return
         }
         viewModelScope.launch {
             val userMsgId = "live_u_" + System.currentTimeMillis()
+            val localAttachments = if (cameraFrameFile != null && cameraFrameFile.exists()) {
+                listOf(
+                    Attachment(
+                        id = "live_cam_${System.currentTimeMillis()}",
+                        name = cameraFrameFile.name,
+                        mimeType = "image/jpeg",
+                        localPath = cameraFrameFile.absolutePath,
+                        sizeBytes = cameraFrameFile.length()
+                    )
+                )
+            } else emptyList()
+
             val userMsg = ChatMessage(
                 id = userMsgId,
                 conversationId = _currentConversationId.value ?: "new",
                 role = MessageRole.USER,
-                text = cleanText
+                text = cleanText,
+                attachments = localAttachments
             )
             _messages.value = _messages.value + userMsg
             liveUserTranscriptions.add(cleanText)
             try {
-                dispatchLiveTextInternal(cleanText, userMsgId, onStreamingChunk, onDone, onError)
+                val uploadedAttachments = uploadLiveCameraFrame(cameraFrameFile)
+                dispatchLiveTextInternal(cleanText, userMsgId, uploadedAttachments, onStreamingChunk, onDone, onError)
             } catch (e: Exception) {
                 _messages.value = _messages.value.filterNot { it.id == userMsgId }
                 onError(e.message ?: "Ошибка")
@@ -1022,6 +1083,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun dispatchLiveTextInternal(
         cleanText: String,
         userMsgId: String,
+        attachments: List<Attachment> = emptyList(),
         onStreamingChunk: (String) -> Unit,
         onDone: (String) -> Unit,
         onError: (String) -> Unit
@@ -1033,7 +1095,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             conversationId = _currentConversationId.value,
             prompt = cleanText,
             modelId = _selectedModel.value?.id ?: GeminiModel.MODEL_FLASH_3_8.id,
-            attachments = emptyList(),
+            attachments = attachments,
             notebookId = _currentNotebook.value?.id,
             thinkingLevel = _thinkingLevel.value
         ).collect { chunk ->
