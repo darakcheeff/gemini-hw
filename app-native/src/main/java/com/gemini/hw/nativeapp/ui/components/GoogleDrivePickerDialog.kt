@@ -194,7 +194,7 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
       return [
         "ireq",
         [
-          null, null, [1, null, 1], null, 10, [1], null,
+          null, null, [1, null, 1], null, 10, [ACCOUNT_INDEX], null,
           "https://docs.google.com/picker/v2/",
           "Google Фото", "ru",
           null, null, null, null, null, null, null, null, null,
@@ -225,7 +225,7 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
             "application/vnd.google-gsuite.encrypted; content=\"application/vnd.google-apps.presentation\"",
             "application/vnd.google-gemini.gem"
           ]],
-          [1, 1, 1], null, 10, [1], null,
+          [1, 1, 1], null, 10, [ACCOUNT_INDEX], null,
           "https://docs.google.com/picker/v2/",
           "Выбрать файлы", "ru",
           null, null, null, null, null, null, null, null, null,
@@ -246,6 +246,38 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
     }
   }
 
+  var pickerFilter = null;
+
+  function sendPickerCmd(arr) {
+    try {
+      if (pickerIframe && pickerFilter) {
+        pickerIframe.send("picker-message-handler", { "iframe-command": JSON.stringify(arr) }, undefined, pickerFilter);
+      }
+    } catch (e) {
+      console.log("sendPickerCmd err: " + e);
+    }
+  }
+
+  function ensureIframeSized(tag) {
+    try {
+      var frames = document.querySelectorAll("#picker-root iframe, iframe");
+      for (var i = 0; i < frames.length; i++) {
+        var f = frames[i];
+        f.removeAttribute("height");
+        f.removeAttribute("width");
+        f.style.setProperty("display", "block", "important");
+        f.style.setProperty("position", "fixed", "important");
+        f.style.setProperty("top", "0px", "important");
+        f.style.setProperty("left", "0px", "important");
+        f.style.setProperty("width", window.innerWidth + "px", "important");
+        f.style.setProperty("height", window.innerHeight + "px", "important");
+        f.style.setProperty("border", "none", "important");
+        var r = f.getBoundingClientRect();
+        console.log("IFRAME[" + tag + "] w=" + Math.round(r.width) + " h=" + Math.round(r.height) + " src=" + (f.src || "").slice(0, 80));
+      }
+    } catch (e) {}
+  }
+
   function handleIframeCommand(msg) {
     try {
       var raw = msg && msg["iframe-command"];
@@ -257,6 +289,8 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
       if (op === 4) {
         var el = document.getElementById("status");
         if (el) el.style.display = "none";
+        ensureIframeSized("LOADED");
+        sendPickerCmd([7, null, null, null, 1, 0, null, null, null, null, null, null, 1]);
         AndroidPicker.onLoaded();
       } else if (op === 3) {
         AndroidPicker.onCancelled();
@@ -304,7 +338,7 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
       }
       var container = document.getElementById("picker-root");
       var ireq = buildIreq();
-      var filter = gapi.iframes.makeWhiteListIframesFilter(["https://docs.google.com"]);
+      pickerFilter = gapi.iframes.makeWhiteListIframesFilter(["https://docs.google.com"]);
       var handlers = {};
       handlers["host-message-handler"] = handleIframeCommand;
 
@@ -318,18 +352,19 @@ private fun buildPickerV2Html(mode: GooglePickerMode, accountIndex: Int): String
           parent: "https://gemini.google.com"
         },
         messageHandlers: handlers,
-        messageHandlersFilter: filter,
+        messageHandlersFilter: pickerFilter,
         attributes: {
-          style: {
-            display: "block",
-            width: "100%",
-            height: "100%",
-            border: "none"
-          }
+          style: "display:block;width:100%;height:100%;border:none;"
         }
       });
       console.log("picker-v2 openChild called");
-      // Hide status fallback after 4s in case LOADED event fired before handler attached
+      ensureIframeSized("OPEN");
+      sendPickerCmd([10]);
+      sendPickerCmd([7, null, null, null, 1, 0, null, null, null, null, null, null, 0]);
+      setTimeout(function() {
+        ensureIframeSized("T1S");
+        sendPickerCmd([7, null, null, null, 1, 0, null, null, null, null, null, null, 1]);
+      }, 1200);
       setTimeout(function() {
         var el = document.getElementById("status");
         if (el) el.style.display = "none";
