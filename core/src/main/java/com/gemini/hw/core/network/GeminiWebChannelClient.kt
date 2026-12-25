@@ -192,6 +192,7 @@ class GeminiWebChannelClient(
 
         // 3. Send REQ 0 (session init)
         try {
+            // 3. Send REQ 0 (session init)
             val initBytes = buildInitRequest(
                 modelHex = resolvedModelHex,
                 lang = "ru",
@@ -203,17 +204,18 @@ class GeminiWebChannelClient(
             val initB64 = Base64.encodeToString(initBytes, Base64.NO_WRAP)
             val req0Url = "$BASE_URL?VER=8&authuser=$accountIndex&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=0&zx=${randomZx()}&t=1"
             val req0Body = "count=1&ofs=0&req0___data__=${enc(initB64)}"
-            streamClient.newCall(
+            val resp0 = streamClient.newCall(
                 baseRequest(req0Url, cookie, authHeader)
                     .post(req0Body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                     .build()
-            ).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
-                Log.d(TAG, "processSession REQ 0 HTTP ${resp.code}: ${respBody.take(160)}")
-                if (!resp.isSuccessful) {
-                    readerJob.cancel()
-                    throw IllegalStateException("WebChannel REQ 0 HTTP ${resp.code}")
-                }
+            ).execute()
+            val resp0Code = resp0.code
+            val resp0Ok = resp0.isSuccessful
+            val resp0Body = try { resp0.body?.string().orEmpty() } finally { resp0.close() }
+            Log.d(TAG, "processSession REQ 0 HTTP $resp0Code: ${resp0Body.take(160)}")
+            if (!resp0Ok) {
+                readerJob.cancel()
+                throw IllegalStateException("WebChannel REQ 0 HTTP $resp0Code")
             }
 
             // 4. Send REQ 1 (user prompt + attachments)
@@ -225,17 +227,19 @@ class GeminiWebChannelClient(
             val turnB64 = Base64.encodeToString(turnBytes, Base64.NO_WRAP)
             val req1Url = "$BASE_URL?VER=8&authuser=$accountIndex&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=2&zx=${randomZx()}&t=1"
             val req1Body = "count=1&ofs=1&req0___data__=${enc(turnB64)}"
-            streamClient.newCall(
+            Log.d(TAG, "processSession sending REQ 1 bytes=${turnBytes.size} b64len=${turnB64.length}")
+            val resp1 = streamClient.newCall(
                 baseRequest(req1Url, cookie, authHeader)
                     .post(req1Body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                     .build()
-            ).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
-                Log.d(TAG, "processSession REQ 1 HTTP ${resp.code}: ${respBody.take(160)}")
-                if (!resp.isSuccessful) {
-                    readerJob.cancel()
-                    throw IllegalStateException("WebChannel REQ 1 HTTP ${resp.code}")
-                }
+            ).execute()
+            val resp1Code = resp1.code
+            val resp1Ok = resp1.isSuccessful
+            val resp1Body = try { resp1.body?.string().orEmpty() } finally { resp1.close() }
+            Log.d(TAG, "processSession REQ 1 HTTP $resp1Code: ${resp1Body.take(160)}")
+            if (!resp1Ok) {
+                readerJob.cancel()
+                throw IllegalStateException("WebChannel REQ 1 HTTP $resp1Code")
             }
 
             // Wait for reader to finish streaming
@@ -543,7 +547,7 @@ class GeminiWebChannelClient(
             out.write(bytes)
         }
 
-        inline fun writeMessage(fieldNumber: Int, block: ProtoWriter.() -> Unit) {
+        fun writeMessage(fieldNumber: Int, block: ProtoWriter.() -> Unit) {
             val child = ProtoWriter()
             child.block()
             writeBytes(fieldNumber, child.toByteArray())
