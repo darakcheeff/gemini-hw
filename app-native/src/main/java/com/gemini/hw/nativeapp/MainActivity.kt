@@ -190,10 +190,11 @@ fun MainScreen(
     val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
     val ttsEngine by viewModel.ttsEngine.collectAsState()
     var showSettingsDialog by remember { mutableStateOf(false) }
-    val dictationCapture = remember(vadPauseMs, voiceDebugEnabled) {
+    // Inline voice dictation records continuously until the user taps Send (no auto-cut on pause)
+    val dictationCapture = remember(voiceDebugEnabled) {
         com.gemini.hw.nativeapp.audio.HybridVoiceCaptureManager(
             context = context,
-            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(4, 15),
+            pauseSilenceChunks = Int.MAX_VALUE,
             debugEnabled = voiceDebugEnabled
         )
     }
@@ -209,11 +210,13 @@ fun MainScreen(
     val sendRecognizedVoicePrompt: (String) -> Unit = { recognized ->
         val clean = recognized.trim()
         val combined = if (dictationBaseText.isBlank()) clean else "$dictationBaseText $clean".trim()
+        val currentAtts = pendingAttachments.toList()
         dictationBaseText = ""
         voicePartialPreview = ""
         inputText = ""
-        if (combined.isNotBlank()) {
-            viewModel.sendMessage(combined)
+        if (combined.isNotBlank() || currentAtts.isNotEmpty()) {
+            viewModel.sendMessage(combined, attachments = currentAtts)
+            viewModel.clearAttachments()
         }
     }
 
@@ -1577,19 +1580,12 @@ fun MainScreen(
                                                                             voiceAmplitude = amp
                                                                         }
                                                                     }
-                                                                    val vadAutoFinishJob = launch {
-                                                                        dictationCapture.completedPhraseWavFlow.collect { wav ->
-                                                                            wav.delete()
-                                                                            finishAndSendVoiceCapture()
-                                                                        }
-                                                                    }
                                                                     try {
                                                                         dictationCapture.audioChunkFlow.collect { pcm ->
                                                                             dictationS3.sendPcmChunk(pcm)
                                                                         }
                                                                     } finally {
                                                                         rmsJob.cancel()
-                                                                        vadAutoFinishJob.cancel()
                                                                     }
                                                                 }
                                                             } else {
@@ -1600,30 +1596,12 @@ fun MainScreen(
                                                                 if (started) isVoiceListening = true
                                                             }
                                                         } else {
-                                                            // Local VAD mode: auto-stop on natural speech pause via GoogleEndpointer and send directly as clean text!
+                                                            // Manual stop & send for inline dictation: keep recording until user taps Send button
                                                             if (dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
                                                                 isVoiceListening = true
                                                                 dictationJob = coroutineScope.launch {
-                                                                    val rmsJob = launch {
-                                                                        dictationCapture.waveformRmsFlow.collect { amp ->
-                                                                            voiceAmplitude = amp
-                                                                        }
-                                                                    }
-                                                                    try {
-                                                                        dictationCapture.completedPhraseWavFlow.collect { wavFile ->
-                                                                            isVoiceListening = false
-                                                                            voiceAmplitude = 0f
-                                                                            dictationCapture.stopCapture()
-                                                                            viewModel.transcribeVoiceAudio(
-                                                                                file = wavFile,
-                                                                                mimeType = "audio/wav",
-                                                                                onResult = { recognized -> sendRecognizedVoicePrompt(recognized) },
-                                                                                onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
-                                                                            )
-                                                                            dictationJob?.cancel()
-                                                                        }
-                                                                    } finally {
-                                                                        rmsJob.cancel()
+                                                                    dictationCapture.waveformRmsFlow.collect { amp ->
+                                                                        voiceAmplitude = amp
                                                                     }
                                                                 }
                                                             }

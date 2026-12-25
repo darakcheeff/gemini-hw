@@ -567,6 +567,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteConversation(conversationId: String) {
+        deletedConversationIds.add(conversationId)
         _conversationNotebookMap.remove(conversationId)
         _customConvoTitles.remove(conversationId)
         _conversations.value = _conversations.value.filter { it.id != conversationId }
@@ -578,6 +579,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .filter { it.id != conversationId }
         }
         if (_currentConversationId.value == conversationId) {
+            generationJob?.cancel()
+            activeTranscribeJob?.cancel()
+            _isLoading.value = false
+            isTranscribing.value = false
             _currentConversationId.value = null
             _messages.value = emptyList()
         }
@@ -632,6 +637,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNewChat() {
+        generationJob?.cancel()
+        activeTranscribeJob?.cancel()
+        _isLoading.value = false
+        isTranscribing.value = false
         _currentNotebook.value = null
         _currentConversationId.value = null
         _messages.value = emptyList()
@@ -682,6 +691,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var generationJob: Job? = null
+    private var activeTranscribeJob: Job? = null
+    private val deletedConversationIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     fun stopGeneration() {
         generationJob?.cancel()
@@ -787,6 +798,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 var lastResponseText = ""
+                var effectiveConvoId = convoId
                 client.sendMessageStream(
                     conversationId = convoId,
                     prompt = prompt,
@@ -797,6 +809,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     thinkingLevel = _thinkingLevel.value,
                     isCanvasMode = _isCanvasMode.value
                 ).collect { responseMsg ->
+                    val respCid = responseMsg.conversationId
+                    if ((effectiveConvoId != null && deletedConversationIds.contains(effectiveConvoId)) ||
+                        (respCid.startsWith("c_") && deletedConversationIds.contains(respCid))
+                    ) {
+                        return@collect
+                    }
+                    if (_currentConversationId.value != effectiveConvoId) {
+                        return@collect
+                    }
                     lastResponseText = responseMsg.text
                     val list = _messages.value.toMutableList()
                     val existingIndex = list.indexOfFirst { it.id == responseMsg.id }
@@ -806,8 +827,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         list.add(responseMsg)
                     }
                     _messages.value = list
-                    if (_currentConversationId.value == null && responseMsg.conversationId.startsWith("c_")) {
-                        _currentConversationId.value = responseMsg.conversationId
+                    if (_currentConversationId.value == null && respCid.startsWith("c_")) {
+                        effectiveConvoId = respCid
+                        _currentConversationId.value = respCid
                         if (currentNotebookId != null) {
                             val targetNorm = if (currentNotebookId.startsWith("notebooks/")) currentNotebookId else "notebooks/$currentNotebookId"
                             val rawId = targetNorm.removePrefix("notebooks/")
@@ -905,17 +927,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onError: (String) -> Unit,
         mimeType: String = "audio/mp4"
     ) {
-        viewModelScope.launch {
+        activeTranscribeJob?.cancel()
+        activeTranscribeJob = viewModelScope.launch {
             isTranscribing.value = true
             try {
                 val bytes = file.readBytes()
                 val result = client.transcribeAudio(bytes, mimeType)
+                if (!kotlinx.coroutines.currentCoroutineContext().let { ctx -> ctx[kotlinx.coroutines.Job]?.isActive != false }) {
+                    return@launch
+                }
                 isTranscribing.value = false
                 if (result.isSuccess) {
                     onResult(result.getOrNull() ?: "")
                 } else {
                     onError(result.exceptionOrNull()?.message ?: "Ошибка транскрибации")
                 }
+            } catch (e: CancellationException) {
+                isTranscribing.value = false
             } catch (e: Exception) {
                 isTranscribing.value = false
                 onError(e.message ?: "Ошибка")
