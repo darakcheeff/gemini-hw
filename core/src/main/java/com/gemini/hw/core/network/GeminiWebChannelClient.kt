@@ -37,6 +37,8 @@ class GeminiWebChannelClient(
     companion object {
         private const val TAG = "GeminiWebChannel"
         private const val BASE_URL = "https://geminiweb-pa.clients6.google.com/v1/processSession"
+        // Public gemini.google.com frontend API key for geminiweb-pa.googleapis.com
+        private const val WEBCHANNEL_API_KEY = "AIzaSyAPW83vB9zFQqfpMup_cMJdELqDQkWvTho"
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         private val B64_FRAME_REGEX = Regex("""\[(\d+),\["([A-Za-z0-9+/=]{12,})"\]\]""")
@@ -505,6 +507,10 @@ class GeminiWebChannelClient(
             .addHeader("Referer", "https://gemini.google.com/")
             .addHeader("Cookie", cookie)
             .addHeader("Authorization", authHeader)
+            .addHeader("X-Goog-Api-Key", WEBCHANNEL_API_KEY)
+            .addHeader("X-Goog-AuthUser", geminiClient.getActiveAccountIndex().toString())
+            .addHeader("X-Goog-Encode-Response-If-Executable", "base64")
+            .addHeader("X-WebChannel-Content-Type", "application/x-protobuf")
             .addHeader("X-Same-Domain", "1")
     }
 
