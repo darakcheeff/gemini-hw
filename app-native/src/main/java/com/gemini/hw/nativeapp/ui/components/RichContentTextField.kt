@@ -12,11 +12,15 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +64,7 @@ fun RichContentTextField(
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
+    var editTextRef by remember { mutableStateOf<AppCompatEditText?>(null) }
 
     val textColorArgb = MaterialTheme.colorScheme.onSurface.toArgb()
     val hintColorArgb = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f).toArgb()
@@ -73,8 +78,18 @@ fun RichContentTextField(
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier = modifier
+            .heightIn(min = 46.dp)
             .border(width = borderWidth, color = borderColor, shape = RoundedCornerShape(24.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                editTextRef?.let { et ->
+                    et.requestFocus()
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
             .onFocusChanged { focusState ->
                 val focused = focusState.isFocused || focusState.hasFocus
                 if (isFocused != focused) {
@@ -86,9 +101,17 @@ fun RichContentTextField(
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
             factory = { ctx ->
+                val dp = ctx.resources.displayMetrics.density
+                val padH = (14f * dp).toInt()
+                val padV = (10f * dp).toInt()
                 AppCompatEditText(ctx).apply {
+                    editTextRef = this
                     background = null
-                    setPadding(0, 0, 0, 0)
+                    setPadding(padH, padV, padH, padV)
+                    minHeight = (46f * dp).toInt()
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    isCursorVisible = true
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                     typeface = Typeface.DEFAULT
