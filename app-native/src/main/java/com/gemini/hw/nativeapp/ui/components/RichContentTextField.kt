@@ -39,10 +39,8 @@ private val SUPPORTED_RICH_MIME_TYPES = arrayOf(
     "image/*",
     "video/*",
     "audio/*",
-    "application/pdf",
-    "text/plain",
-    "application/octet-stream",
-    "*/*"
+    "application/*",
+    "text/*"
 )
 
 /**
