@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.SpaceDashboard
@@ -72,7 +73,8 @@ fun MarkdownText(
     val uriHandler = LocalUriHandler.current
     val clipboardManager = LocalClipboardManager.current
 
-    Column(modifier = modifier) {
+    SelectionContainer(modifier = modifier) {
+    Column {
         blocks.forEachIndexed { index, block ->
             when (block) {
                 is MarkdownBlock.Header -> {
@@ -100,21 +102,13 @@ fun MarkdownText(
                     val annotated = remember(block.text) {
                         parseInlineMarkdown(block.text, primaryColor, codeBgColor, color)
                     }
-                    ClickableText(
+                    Text(
                         text = annotated,
                         style = TextStyle(
                             color = color,
                             fontSize = 15.sp,
                             lineHeight = 22.sp
-                        ),
-                        onClick = { offset ->
-                            annotated.getStringAnnotations(tag = "URL", start = offset, end = offset)
-                                .firstOrNull()?.let { annotation ->
-                                    try {
-                                        uriHandler.openUri(annotation.item)
-                                    } catch (_: Exception) {}
-                                }
-                        }
+                        )
                     )
                     if (index < blocks.lastIndex) {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -230,27 +224,53 @@ fun MarkdownText(
                     val annotated = remember(block.text) {
                         parseInlineMarkdown(block.text, primaryColor, codeBgColor, color)
                     }
-                    Row(
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .background(primaryColor)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = annotated,
-                            style = TextStyle(
-                                color = color.copy(alpha = 0.85f),
-                                fontStyle = FontStyle.Italic,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .background(primaryColor)
                             )
-                        )
+                            Text(
+                                text = annotated,
+                                style = TextStyle(
+                                    color = color.copy(alpha = 0.92f),
+                                    fontStyle = FontStyle.Italic,
+                                    fontSize = 14.sp,
+                                    lineHeight = 21.sp
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                            IconButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(annotated.text))
+                                    Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.Top)
+                                    .size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = "Копировать цитату",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -369,6 +389,7 @@ fun MarkdownText(
                 }
             }
         }
+    }
     }
 }
 
