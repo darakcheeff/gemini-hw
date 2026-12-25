@@ -118,19 +118,26 @@ class GeminiWebChannelClient(
                         readerDone.trySend(null)
                         return@use
                     }
-                    var lineIdx = 0
+                    var frameIdx = 0
                     while (isActive && !source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        if (lineIdx < 8) {
-                            Log.d(TAG, "RPC line[$lineIdx]: ${line.take(220)}")
+                        val headerLine = source.readUtf8Line()?.trim() ?: break
+                        if (headerLine.isEmpty()) continue
+                        val frameLen = headerLine.toIntOrNull()
+                        val payloadLine = if (frameLen != null && frameLen in 1..10_000_000) {
+                            source.readUtf8(frameLen.toLong())
+                        } else {
+                            headerLine
                         }
-                        lineIdx++
-                        if (line.contains("PERMISSION_DENIED") || line.contains("UNAUTHENTICATED")) {
-                            Log.w(TAG, "processSession auth/botguard rejected: ${line.take(200)}")
-                            readerDone.trySend(IllegalStateException("WebChannel auth error: ${line.take(120)}"))
+                        if (frameIdx < 10) {
+                            Log.d(TAG, "RPC frame[$frameIdx] (len=${payloadLine.length}): ${payloadLine.take(260)}")
+                        }
+                        frameIdx++
+                        if (payloadLine.contains("PERMISSION_DENIED") || payloadLine.contains("UNAUTHENTICATED")) {
+                            Log.w(TAG, "processSession auth/botguard rejected: ${payloadLine.take(200)}")
+                            readerDone.trySend(IllegalStateException("WebChannel auth error: ${payloadLine.take(120)}"))
                             return@use
                         }
-                        val matches = B64_FRAME_REGEX.findAll(line)
+                        val matches = B64_FRAME_REGEX.findAll(payloadLine)
                         for (m in matches) {
                             val b64 = m.groupValues[2]
                             val raw = try {
