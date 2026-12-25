@@ -68,18 +68,58 @@ class GeminiWebChannelClient(
     ): Flow<ChatMessage> = channelFlow {
         val auth = geminiClient.getS3SpeechAuth()
             ?: throw IllegalStateException("No SAPISIDHASH auth available for WebChannel")
+        val wcApiKey = geminiClient.cachedWebChannelApiKey?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("WebChannel d2zJAe API key not yet loaded from HTML")
         val (cookie, authHeader, _) = auth
         val accountIndex = geminiClient.getActiveAccountIndex()
         val messageId = "m_" + System.currentTimeMillis()
         val sessionUuid = UUID.randomUUID().toString().uppercase()
+        val serverToken = geminiClient.cachedServerToken?.takeIf { it.isNotBlank() }
+        val buildLabel = geminiClient.cachedBuildLabel?.takeIf { it.isNotBlank() } ?: GeminiWebClient.DEFAULT_BUILD_LABEL
 
         val resolvedModelHex = modelId.trim().takeIf {
             it.length == 16 && it.all { c -> c.isDigit() || c in 'a'..'f' || c in 'A'..'F' }
         } ?: "56fdd199312815e2"
 
+        val ext525001261 = Base64.encodeToString(
+            buildExt525001261(resolvedModelHex, "ru", buildLabel),
+            Base64.NO_WRAP
+        )
+        val ext525005358 = Base64.encodeToString(
+            ProtoWriter().apply {
+                writeString(1, sessionUuid)
+                writeVarint(2, 1)
+            }.toByteArray(),
+            Base64.NO_WRAP
+        )
+
+        fun buildSessionHeaders(url: String): Request.Builder {
+            return Request.Builder()
+                .url(url)
+                .addHeader("User-Agent", USER_AGENT)
+                .addHeader("Origin", "https://gemini.google.com")
+                .addHeader("Referer", "https://gemini.google.com/")
+                .addHeader("Cookie", cookie)
+                .addHeader("Authorization", authHeader)
+                .addHeader("X-Goog-Api-Key", wcApiKey)
+                .addHeader("X-Goog-AuthUser", accountIndex.toString())
+                .addHeader("X-Goog-Encode-Response-If-Executable", "base64")
+                .addHeader("X-WebChannel-Content-Type", "application/x-protobuf")
+                .addHeader("x-goog-ext-525001261-bin", ext525001261)
+                .addHeader("x-goog-ext-73010989-bin", "CAA=")
+                .addHeader("x-goog-ext-525005358-bin", ext525005358)
+                .addHeader("x-goog-ext-73010990-bin", "CAAQABgA")
+                .addHeader("X-Same-Domain", "1")
+                .apply {
+                    if (!serverToken.isNullOrBlank()) {
+                        addHeader("X-Server-Token", serverToken)
+                    }
+                }
+        }
+
         // 1. Handshake: POST count=0
         val hsUrl = "$BASE_URL?VER=8&authuser=$accountIndex&RID=${ridCounter.incrementAndGet()}&CVER=22&X-HTTP-Session-Id=gsessionid&zx=${randomZx()}&t=1"
-        val hsReq = baseRequest(hsUrl, cookie, authHeader)
+        val hsReq = buildSessionHeaders(hsUrl)
             .post("count=0".toRequestBody("application/x-www-form-urlencoded".toMediaType()))
             .build()
 
@@ -104,7 +144,7 @@ class GeminiWebChannelClient(
         // 2. Open GET RPC reader stream
         val readerJob = launch(Dispatchers.IO) {
             val rpcUrl = "$BASE_URL?VER=8&authuser=$accountIndex&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=rpc&AID=0&CI=0&TYPE=xmlhttp&zx=${randomZx()}&t=1"
-            val rpcReq = baseRequest(rpcUrl, cookie, authHeader).get().build()
+            val rpcReq = buildSessionHeaders(rpcUrl).get().build()
             val call = streamClient.newCall(rpcReq)
             try {
                 call.execute().use { resp ->
@@ -199,61 +239,59 @@ class GeminiWebChannelClient(
 
         // 3. Send REQ 0 (session init)
         try {
-            // 3. Send REQ 0 (session init)
+            // 3. Send REQ 0 (init with prompt inside f1.8.5.1.1.1!) AND REQ 1 (turn) together as count=2&ofs=0 (exact Brave format)
             val initBytes = buildInitRequest(
                 modelHex = resolvedModelHex,
                 lang = "ru",
                 uuid = sessionUuid,
+                prompt = prompt,
                 conversationId = conversationId,
                 attachments = attachments,
                 accountIndex = accountIndex
             )
-            val initB64 = Base64.encodeToString(initBytes, Base64.NO_WRAP)
-            val req0Url = "$BASE_URL?VER=8&authuser=$accountIndex&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=0&zx=${randomZx()}&t=1"
-            val req0Body = "count=1&ofs=0&req0___data__=${enc(initB64)}"
-            val resp0 = streamClient.newCall(
-                baseRequest(req0Url, cookie, authHeader)
-                    .post(req0Body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
-                    .build()
-            ).execute()
-            val resp0Code = resp0.code
-            val resp0Ok = resp0.isSuccessful
-            val resp0Body = try { resp0.body?.string().orEmpty() } finally { resp0.close() }
-            Log.d(TAG, "processSession REQ 0 HTTP $resp0Code: ${resp0Body.take(160)}")
-            if (!resp0Ok) {
-                readerJob.cancel()
-                throw IllegalStateException("WebChannel REQ 0 HTTP $resp0Code")
-            }
-
-            // 4. Send REQ 1 (user prompt + attachments)
             val turnBytes = buildTurnRequest(
                 prompt = prompt,
                 attachments = attachments,
                 accountIndex = accountIndex
             )
+            val initB64 = Base64.encodeToString(initBytes, Base64.NO_WRAP)
             val turnB64 = Base64.encodeToString(turnBytes, Base64.NO_WRAP)
-            val req1Url = "$BASE_URL?VER=8&authuser=$accountIndex&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=2&zx=${randomZx()}&t=1"
-            val req1Body = "count=1&ofs=1&req0___data__=${enc(turnB64)}"
-            Log.d(TAG, "processSession sending REQ 1 bytes=${turnBytes.size} b64len=${turnB64.length}")
-            val resp1 = streamClient.newCall(
-                baseRequest(req1Url, cookie, authHeader)
-                    .post(req1Body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            val batchUrl = "$BASE_URL?VER=8&authuser=$accountIndex&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=0&zx=${randomZx()}&t=1"
+            val batchBody = "count=2&ofs=0&req0___data__=${enc(initB64)}&req1___data__=${enc(turnB64)}"
+            Log.d(TAG, "processSession sending count=2 init=${initBytes.size}b turn=${turnBytes.size}b serverToken=${!serverToken.isNullOrBlank()}")
+            val respBatch = streamClient.newCall(
+                buildSessionHeaders(batchUrl)
+                    .post(batchBody.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                     .build()
             ).execute()
-            val resp1Code = resp1.code
-            val resp1Ok = resp1.isSuccessful
-            val resp1Body = try { resp1.body?.string().orEmpty() } finally { resp1.close() }
-            Log.d(TAG, "processSession REQ 1 HTTP $resp1Code: ${resp1Body.take(160)}")
-            if (!resp1Ok) {
+            val respBatchCode = respBatch.code
+            val respBatchOk = respBatch.isSuccessful
+            val respBatchBody = try { respBatch.body?.string().orEmpty() } finally { respBatch.close() }
+            Log.d(TAG, "processSession count=2 HTTP $respBatchCode: ${respBatchBody.take(160)}")
+            if (!respBatchOk) {
                 readerJob.cancel()
-                throw IllegalStateException("WebChannel REQ 1 HTTP $resp1Code")
+                throw IllegalStateException("WebChannel count=2 HTTP $respBatchCode")
             }
 
-            // Wait for reader to finish streaming
-            val err = readerDone.receive()
+            // Wait for reader to finish streaming (fail fast if no text arrives within 15s)
+            val err = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                readerDone.receive()
+            }
+            if (receivedAnyText.get()) {
+                // Send Brave's exact turn-end ACK: count=1&ofs=2&req0___data__=IgIIAQ== (f4 { f1: 1 })
+                try {
+                    val ackUrl = "$BASE_URL?VER=8&authuser=$accountIndex&gsessionid=${enc(gsessionid)}&SID=${enc(sid)}&RID=${ridCounter.incrementAndGet()}&AID=9&zx=${randomZx()}&t=1"
+                    val ackResp = streamClient.newCall(
+                        buildSessionHeaders(ackUrl)
+                            .post("count=1&ofs=2&req0___data__=IgIIAQ%3D%3D".toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                            .build()
+                    ).execute()
+                    ackResp.close()
+                } catch (_: Exception) {}
+            }
             readerJob.cancel()
             if (!receivedAnyText.get()) {
-                throw err ?: IllegalStateException("WebChannel returned no text frames")
+                throw err ?: IllegalStateException("WebChannel returned no text frames within 15s")
             }
             } catch (e: CancellationException) {
                 readerJob.cancel()
@@ -265,10 +303,36 @@ class GeminiWebChannelClient(
             }
     }.flowOn(Dispatchers.IO)
 
+    private fun buildExt525001261(modelHex: String, lang: String, buildLabel: String): ByteArray {
+        val tz = java.util.TimeZone.getDefault().id.ifBlank { "UTC" }
+        val nowSec = System.currentTimeMillis() / 1000L
+        return ProtoWriter().apply {
+            writeVarint(1, 1)
+            writeString(2, modelHex)
+            writeString(3, lang)
+            writeString(4, "")
+            writeMessage(9) {
+                writeVarint(4, 1)
+                writeVarint(1, 0)
+            }
+            writeMessage(18) {
+                writeMessage(2) { writeString(1, buildLabel) }
+                writeVarint(5, 2)
+            }
+            writeMessage(20) {
+                writeMessage(2) { writeVarint(1, nowSec) }
+                writeString(5, tz)
+            }
+            writeString(22, tz)
+            writeMessage(29) { writeVarint(1, 1) }
+        }.toByteArray()
+    }
+
     private fun buildInitRequest(
         modelHex: String,
         lang: String,
         uuid: String,
+        prompt: String,
         conversationId: String?,
         attachments: List<Attachment>,
         accountIndex: Int
@@ -280,32 +344,32 @@ class GeminiWebChannelClient(
             writeString(4, uuid)
             writeMessage(5) {
                 writeVarint(1, 1)
-                writeVarint(5, 1)
+                if (attachments.isNotEmpty()) writeVarint(5, 1)
             }
         }.toByteArray()
 
         val innerPayload = ProtoWriter().apply {
-            // Optional attachment preview metadata
-            val firstAtt = attachments.firstOrNull()
-            if (firstAtt != null) {
-                writeMessage(1) {
-                    writeBytes(1, ByteArray(0))
-                    writeVarint(2, 0)
+            // Exact Brave format: put prompt in f1.8.5.1.1.1 and optional attachment in f4
+            writeMessage(1) {
+                writeString(1, prompt)
+                writeVarint(2, 0)
+                val firstAtt = attachments.firstOrNull()
+                if (firstAtt != null) {
                     writeMessage(4) { writeAttachmentProto(this, firstAtt, accountIndex) }
-                    writeVarint(7, 0)
                 }
+                writeVarint(7, 0)
             }
             writeMessage(2) { writeString(1, lang) }
             writeMessage(7) { writeVarint(1, 1) }
             writeVarint(8, 1)
             writeVarint(11, 1)
             writeVarint(12, 0)
-            writeMessage(18) { writeMessage(1) { writeVarint(1, 4) } }
+            writeMessage(18) { writeMessage(1) { writeVarint(1, if (attachments.isNotEmpty()) 4 else 0) } }
             writeVarint(19, 0)
             writeMessage(23) {
                 writeMessage(8) {
                     writeVarint(1, 1)
-                    writeVarint(5, 1)
+                    if (attachments.isNotEmpty()) writeVarint(5, 1)
                 }
             }
             writeVarint(28, 1)
@@ -495,23 +559,6 @@ class GeminiWebChannelClient(
             shift += 7
         }
         return null
-    }
-
-    private fun baseRequest(url: String, cookie: String, authHeader: String): Request.Builder {
-        val apiKey = geminiClient.cachedWebChannelApiKey?.takeIf { it.isNotBlank() }
-            ?: GeminiWebClient.DEFAULT_WEBCHANNEL_API_KEY
-        return Request.Builder()
-            .url(url)
-            .addHeader("User-Agent", USER_AGENT)
-            .addHeader("Origin", "https://gemini.google.com")
-            .addHeader("Referer", "https://gemini.google.com/")
-            .addHeader("Cookie", cookie)
-            .addHeader("Authorization", authHeader)
-            .addHeader("X-Goog-Api-Key", apiKey)
-            .addHeader("X-Goog-AuthUser", geminiClient.getActiveAccountIndex().toString())
-            .addHeader("X-Goog-Encode-Response-If-Executable", "base64")
-            .addHeader("X-WebChannel-Content-Type", "application/x-protobuf")
-            .addHeader("X-Same-Domain", "1")
     }
 
     private fun extractSid(body: String): String? {

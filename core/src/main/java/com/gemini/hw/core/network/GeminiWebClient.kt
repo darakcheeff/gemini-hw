@@ -40,6 +40,8 @@ class GeminiWebClient(
         internal set
     var cachedWebChannelApiKey: String? = null
         internal set
+    var cachedServerToken: String? = null
+        internal set
 
     fun getHttpClient(): OkHttpClient = client
 
@@ -270,6 +272,11 @@ class GeminiWebClient(
         val wcKeyMatcher = PATTERN_WEBCHANNEL_API_KEY.matcher(html)
         if (wcKeyMatcher.find()) {
             cachedWebChannelApiKey = wcKeyMatcher.group(1)
+        }
+
+        val serverTokenMatcher = PATTERN_SERVER_TOKEN.matcher(html)
+        if (serverTokenMatcher.find()) {
+            cachedServerToken = serverTokenMatcher.group(1)
         }
 
         val pushMatcher = PATTERN_PUSH_ID.matcher(html)
@@ -2534,7 +2541,7 @@ class GeminiWebClient(
         private val PATTERN_SPEECH_API_KEY = Pattern.compile("\"VVlN6d\":\"(AIzaSy[^\"]+)\"")
         const val DEFAULT_SPEECH_API_KEY = "AIzaSyD6n9asBjvx1yBHfhFhfw_kpS9Faq0BZHM"
         private val PATTERN_WEBCHANNEL_API_KEY = Pattern.compile("\"d2zJAe\":\"(AIzaSy[^\"]+)\"")
-        const val DEFAULT_WEBCHANNEL_API_KEY = "AIzaSyAPW83vB9zFQqfpMup_cMJdELqDQkWvTho"
+        private val PATTERN_SERVER_TOKEN = Pattern.compile("\"TSDtV\":\"\\{\\\\\"token\\\\\":\\\\\"([^\"]+)\\\\\"")
 
         fun resolveFileType(mimeType: String, fileName: String): Int {
             val m = mimeType.lowercase().trim()
