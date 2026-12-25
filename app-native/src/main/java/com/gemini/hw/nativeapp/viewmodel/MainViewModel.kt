@@ -937,8 +937,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = "live_cam_${System.currentTimeMillis()}",
                         name = cameraFrameFile.name,
                         mimeType = "image/jpeg",
-                        localPath = cameraFrameFile.absolutePath,
-                        serverPath = serverPath,
+                        localUri = "file://${cameraFrameFile.absolutePath}",
+                        url = serverPath,
                         sizeBytes = bytes.size.toLong()
                     )
                 )
@@ -969,7 +969,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = "live_cam_${System.currentTimeMillis()}",
                         name = cameraFrameFile.name,
                         mimeType = "image/jpeg",
-                        localPath = cameraFrameFile.absolutePath,
+                        localUri = "file://${cameraFrameFile.absolutePath}",
                         sizeBytes = cameraFrameFile.length()
                     )
                 )
@@ -1055,7 +1055,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = "live_cam_${System.currentTimeMillis()}",
                         name = cameraFrameFile.name,
                         mimeType = "image/jpeg",
-                        localPath = cameraFrameFile.absolutePath,
+                        localUri = "file://${cameraFrameFile.absolutePath}",
                         sizeBytes = cameraFrameFile.length()
                     )
                 )
