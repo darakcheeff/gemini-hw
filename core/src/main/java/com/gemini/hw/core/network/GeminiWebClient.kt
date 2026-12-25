@@ -536,7 +536,7 @@ class GeminiWebClient(
             put(JSONObject.NULL)
         }
 
-        val ctx = when {
+        var ctx = when {
             !conversationId.isNullOrBlank() && !parentMessageId.isNullOrBlank() -> {
                 val parts = parentMessageId.split("|")
                 val rId = parts.getOrNull(0)?.takeIf { it.isNotBlank() }
@@ -545,6 +545,22 @@ class GeminiWebClient(
             }
             !conversationId.isNullOrBlank() -> conversationContextMap[conversationId]
             else -> null
+        }
+        // If we are continuing an existing conversation but lost (responseId, choiceId) in memory,
+        // fetch the latest turn context from hNvQHb so the model never loses thread context!
+        if (!conversationId.isNullOrBlank() && conversationId.startsWith("c_") && ctx?.first.isNullOrBlank()) {
+            try {
+                val historyRes = getConversationMessages(conversationId)
+                val lastModel = historyRes.getOrNull()?.lastOrNull { it.role == MessageRole.MODEL && !it.responseId.isNullOrBlank() }
+                if (lastModel != null) {
+                    val recovered = Pair(lastModel.responseId, lastModel.choiceId)
+                    conversationContextMap[conversationId] = recovered
+                    ctx = recovered
+                    Log.d("GeminiWebClient", "Recovered missing ctx from hNvQHb for $conversationId: rId=${recovered.first}, cId=${recovered.second}")
+                }
+            } catch (e: Exception) {
+                Log.w("GeminiWebClient", "Failed to recover ctx for $conversationId: ${e.message}")
+            }
         }
         val contextArr = if (ctx != null && !ctx.first.isNullOrBlank()) {
             JSONArray().apply {
@@ -588,7 +604,7 @@ class GeminiWebClient(
         val fsid = cachedFdrFJe ?: ""
         val url = "${streamGenerateUrl()}?bl=$bl&f.sid=$fsid&hl=ru&_reqid=${nextReqId()}&rt=c"
 
-        Log.d("GeminiWebClient", "Sending StreamGenerate request, convoId=$conversationId, modelId=$modelId, thinking=$thinkingLevel, canvas=$isCanvasMode, notebookId=$notebookId")
+        Log.d("GeminiWebClient", "Sending StreamGenerate request, convoId=$conversationId, rId=${ctx?.first}, cId=${ctx?.second}, modelId=$modelId, thinking=$thinkingLevel, canvas=$isCanvasMode, notebookId=$notebookId")
 
         val requestBuilder = Request.Builder()
             .url(url)

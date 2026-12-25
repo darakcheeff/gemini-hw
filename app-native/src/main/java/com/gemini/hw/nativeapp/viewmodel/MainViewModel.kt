@@ -579,6 +579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .filter { it.id != conversationId }
         }
         if (_currentConversationId.value == conversationId) {
+            activeChatSessionToken.incrementAndGet()
             generationJob?.cancel()
             activeTranscribeJob?.cancel()
             _isLoading.value = false
@@ -601,6 +602,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectConversation(conversationId: String?) {
+        val token = activeChatSessionToken.incrementAndGet()
+        generationJob?.cancel()
+        activeTranscribeJob?.cancel()
+        _isLoading.value = false
+        isTranscribing.value = false
         _currentNotebook.value = null
         _currentConversationId.value = conversationId
         _messages.value = emptyList()
@@ -614,6 +620,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 _isLoading.value = true
                 val msgResult = client.getConversationMessages(conversationId)
+                if (activeChatSessionToken.get() != token || _currentConversationId.value != conversationId) {
+                    return@launch
+                }
                 if (msgResult.isSuccess) {
                     val loaded = msgResult.getOrThrow()
                     _messages.value = loaded
@@ -631,12 +640,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                _isLoading.value = false
+                if (activeChatSessionToken.get() == token) {
+                    _isLoading.value = false
+                }
             }
         }
     }
 
     fun startNewChat() {
+        activeChatSessionToken.incrementAndGet()
         generationJob?.cancel()
         activeTranscribeJob?.cancel()
         _isLoading.value = false
@@ -693,6 +705,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var generationJob: Job? = null
     private var activeTranscribeJob: Job? = null
     private val deletedConversationIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val activeChatSessionToken = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun stopGeneration() {
         generationJob?.cancel()
@@ -709,6 +722,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         targetNotebookId: String? = null,
         parentMessageId: String? = null
     ) {
+        val requestSessionToken = activeChatSessionToken.get()
         generationJob?.cancel()
         generationJob = viewModelScope.launch {
             _isLoading.value = true
@@ -810,6 +824,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isCanvasMode = _isCanvasMode.value
                 ).collect { responseMsg ->
                     val respCid = responseMsg.conversationId
+                    if (activeChatSessionToken.get() != requestSessionToken) {
+                        return@collect
+                    }
                     if ((effectiveConvoId != null && deletedConversationIds.contains(effectiveConvoId)) ||
                         (respCid.startsWith("c_") && deletedConversationIds.contains(respCid))
                     ) {
@@ -846,6 +863,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val prevPending = _recentlyAttachedNotebookConvos[targetNorm] ?: emptyList()
                             _recentlyAttachedNotebookConvos[targetNorm] = (listOf(newConvo) + prevPending).distinctBy { it.id }
                         }
+                    }
+                }
+
+                // If stream ended empty but we have an active conversation ID, pull finished reply via hNvQHb
+                if (lastResponseText.isBlank() &&
+                    activeChatSessionToken.get() == requestSessionToken &&
+                    !effectiveConvoId.isNullOrBlank() &&
+                    effectiveConvoId!!.startsWith("c_") &&
+                    !deletedConversationIds.contains(effectiveConvoId!!)
+                ) {
+                    val recovery = client.getConversationMessages(effectiveConvoId!!).getOrNull()
+                    if (!recovery.isNullOrEmpty() &&
+                        activeChatSessionToken.get() == requestSessionToken &&
+                        _currentConversationId.value == effectiveConvoId
+                    ) {
+                        _messages.value = recovery
                     }
                 }
 

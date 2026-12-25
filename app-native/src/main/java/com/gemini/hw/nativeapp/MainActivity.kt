@@ -1287,6 +1287,39 @@ fun MainScreen(
                                 }
                             )
                         }
+                        if (isLoading && messages.lastOrNull()?.role != MessageRole.MODEL) {
+                            item(key = "__live_thinking_timer__") {
+                                var elapsedSec by remember { mutableIntStateOf(0) }
+                                LaunchedEffect(isLoading) {
+                                    elapsedSec = 0
+                                    while (isLoading) {
+                                        kotlinx.coroutines.delay(1000)
+                                        elapsedSec++
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = if (elapsedSec > 0) {
+                                            "${selectedModel?.shortName ?: "Gemini"} думает... ${elapsedSec} с"
+                                        } else {
+                                            "${selectedModel?.shortName ?: "Gemini"} думает..."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
