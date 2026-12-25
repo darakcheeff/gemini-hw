@@ -210,7 +210,7 @@ fun MainScreen(
     val sendRecognizedVoicePrompt: (String) -> Unit = { recognized ->
         val clean = recognized.trim()
         val combined = if (dictationBaseText.isBlank()) clean else "$dictationBaseText $clean".trim()
-        val currentAtts = pendingAttachments.toList()
+        val currentAtts = viewModel.pendingAttachments.value.toList()
         dictationBaseText = ""
         voicePartialPreview = ""
         inputText = ""
