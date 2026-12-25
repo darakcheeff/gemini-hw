@@ -27,6 +27,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as GeminiApp
     private val authRepository: AuthRepository = app.authRepository
     private val client: GeminiWebClient = app.geminiWebClient
+    private val webChannelClient = com.gemini.hw.core.network.GeminiWebChannelClient(client)
     private val audioRecorder: AudioRecorder = AudioRecorder(application)
     val gemsAndSparkRepo: GemsAndSparkRepository = app.gemsAndSparkRepository
     val savedPromptsRepo: SavedPromptsRepository = app.savedPromptsRepository
@@ -44,6 +45,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _ttsEngine = MutableStateFlow(voicePrefs.getTtsEngine())
     val ttsEngine: StateFlow<TtsEngineMode> = _ttsEngine.asStateFlow()
+
+    private val _useWebChannel = MutableStateFlow(uiPrefs.getBoolean("use_webchannel", true))
+    val useWebChannel: StateFlow<Boolean> = _useWebChannel.asStateFlow()
+
+    fun setUseWebChannel(enabled: Boolean) {
+        uiPrefs.edit().putBoolean("use_webchannel", enabled).apply()
+        _useWebChannel.value = enabled
+    }
 
     fun setVoiceMode(mode: VoiceRecognitionMode) {
         voicePrefs.setVoiceMode(mode)
@@ -813,27 +822,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 var lastResponseText = ""
                 var effectiveConvoId = convoId
-                client.sendMessageStream(
-                    conversationId = convoId,
-                    prompt = prompt,
-                    modelId = modelId,
-                    parentMessageId = parentMessageId,
-                    attachments = readyAttachments,
-                    notebookId = currentNotebookId,
-                    thinkingLevel = _thinkingLevel.value,
-                    isCanvasMode = _isCanvasMode.value
-                ).collect { responseMsg ->
+
+                val handleChunk: (ChatMessage) -> Unit = handleChunkLabel@{ responseMsg ->
                     val respCid = responseMsg.conversationId
                     if (activeChatSessionToken.get() != requestSessionToken) {
-                        return@collect
+                        return@handleChunkLabel
                     }
                     if ((effectiveConvoId != null && deletedConversationIds.contains(effectiveConvoId)) ||
                         (respCid.startsWith("c_") && deletedConversationIds.contains(respCid))
                     ) {
-                        return@collect
+                        return@handleChunkLabel
                     }
                     if (_currentConversationId.value != effectiveConvoId) {
-                        return@collect
+                        return@handleChunkLabel
                     }
                     lastResponseText = responseMsg.text
                     val list = _messages.value.toMutableList()
@@ -850,9 +851,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (currentNotebookId != null) {
                             val targetNorm = if (currentNotebookId.startsWith("notebooks/")) currentNotebookId else "notebooks/$currentNotebookId"
                             val rawId = targetNorm.removePrefix("notebooks/")
-                            _conversationNotebookMap[responseMsg.conversationId] = targetNorm
+                            _conversationNotebookMap[respCid] = targetNorm
                             val newConvo = Conversation(
-                                id = responseMsg.conversationId,
+                                id = respCid,
                                 title = prompt.take(30),
                                 notebookId = targetNorm,
                                 dateText = "Сегодня"
@@ -863,6 +864,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val prevPending = _recentlyAttachedNotebookConvos[targetNorm] ?: emptyList()
                             _recentlyAttachedNotebookConvos[targetNorm] = (listOf(newConvo) + prevPending).distinctBy { it.id }
                         }
+                    }
+                }
+
+                var usedWebChannel = false
+                if (_useWebChannel.value && !_isCanvasMode.value && currentNotebookId == null && parentMessageId == null) {
+                    try {
+                        webChannelClient.sendMessageStream(
+                            conversationId = convoId,
+                            prompt = prompt,
+                            modelId = modelId,
+                            attachments = readyAttachments,
+                            thinkingLevel = _thinkingLevel.value
+                        ).collect { responseMsg ->
+                            usedWebChannel = true
+                            handleChunk(responseMsg)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("MainViewModel", "WebChannel failed (${e.message}), falling back to StreamGenerate")
+                        usedWebChannel = false
+                    }
+                }
+
+                if (!usedWebChannel || lastResponseText.isBlank()) {
+                    client.sendMessageStream(
+                        conversationId = effectiveConvoId,
+                        prompt = prompt,
+                        modelId = modelId,
+                        parentMessageId = parentMessageId,
+                        attachments = readyAttachments,
+                        notebookId = currentNotebookId,
+                        thinkingLevel = _thinkingLevel.value,
+                        isCanvasMode = _isCanvasMode.value
+                    ).collect { responseMsg ->
+                        handleChunk(responseMsg)
                     }
                 }
 

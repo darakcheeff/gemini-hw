@@ -38,6 +38,8 @@ fun SettingsDialog(
     onVadPauseSelected: (Int) -> Unit,
     voiceDebugEnabled: Boolean,
     onVoiceDebugChanged: (Boolean) -> Unit,
+    useWebChannel: Boolean = true,
+    onUseWebChannelChanged: (Boolean) -> Unit = {},
     savedPromptsCount: Int,
     onOpenSavedPrompts: () -> Unit,
     onDismiss: () -> Unit
@@ -262,6 +264,38 @@ fun SettingsDialog(
                         Switch(
                             checked = voiceDebugEnabled,
                             onCheckedChange = onVoiceDebugChanged
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Быстрый поток WebChannel",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Стрим ответов и рассуждений через processSession с авто-откатом на StreamGenerate",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = useWebChannel,
+                            onCheckedChange = onUseWebChannelChanged
                         )
                     }
                 }

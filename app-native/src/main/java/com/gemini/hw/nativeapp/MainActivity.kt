@@ -189,6 +189,7 @@ fun MainScreen(
     val vadPauseMs by viewModel.vadPauseMs.collectAsState()
     val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
     val ttsEngine by viewModel.ttsEngine.collectAsState()
+    val useWebChannel by viewModel.useWebChannel.collectAsState()
     var showSettingsDialog by remember { mutableStateOf(false) }
     // Inline voice dictation records continuously until the user taps Send (no auto-cut on pause)
     val dictationCapture = remember(voiceDebugEnabled) {
@@ -2163,6 +2164,8 @@ fun MainScreen(
             onVadPauseSelected = { viewModel.setVadPauseMs(it) },
             voiceDebugEnabled = voiceDebugEnabled,
             onVoiceDebugChanged = { viewModel.setVoiceDebugEnabled(it) },
+            useWebChannel = useWebChannel,
+            onUseWebChannelChanged = { viewModel.setUseWebChannel(it) },
             savedPromptsCount = savedPrompts.size,
             onOpenSavedPrompts = {
                 showSettingsDialog = false

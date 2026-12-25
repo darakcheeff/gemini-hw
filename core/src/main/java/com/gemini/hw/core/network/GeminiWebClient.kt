@@ -375,7 +375,10 @@ class GeminiWebClient(
     /**
      * Exact MIME -> fileType enum mapping extracted from gemini.google.com (_.zD / _.Pld / _.Qz + Old).
      */
-    private fun resolveFileType(mimeType: String, fileName: String): Int {
+    private fun resolveFileType(mimeType: String, fileName: String): Int =
+        Companion.resolveFileType(mimeType, fileName)
+
+    private fun _unusedResolveFileTypeBody(mimeType: String, fileName: String): Int {
         val m = mimeType.lowercase().trim()
         return when {
             m.startsWith("image/") -> 1
@@ -2523,6 +2526,44 @@ class GeminiWebClient(
         private val PATTERN_PCTX = Pattern.compile("\"Ylro7b\":\"([^\"]+)\"")
         private val PATTERN_SPEECH_API_KEY = Pattern.compile("\"VVlN6d\":\"(AIzaSy[^\"]+)\"")
         const val DEFAULT_SPEECH_API_KEY = "AIzaSyD6n9asBjvx1yBHfhFhfw_kpS9Faq0BZHM"
+
+        fun resolveFileType(mimeType: String, fileName: String): Int {
+            val m = mimeType.lowercase().trim()
+            return when {
+                m.startsWith("image/") -> 1
+                m.startsWith("video/") -> 2
+                m.startsWith("audio/") -> 4
+                m == "application/json" -> 5
+                m == "application/vnd.google-apps.spreadsheet" || m == "application/vnd.google-apps.ritz" -> 6
+                m == "application/vnd.ms-excel" || m == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> 7
+                m == "application/vnd.google-apps.document" || m == "application/vnd.google-apps.kix" -> 8
+                m == "application/gzip" || m == "application/zip" || m == "application/x-zip-compressed" -> 9
+                m == "application/msword" || m == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> 10
+                m == "application/pdf" -> 11
+                m == "application/vnd.ms-powerpoint" || m == "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> 12
+                m == "application/vnd.google-apps.presentation" || m == "application/vnd.google-apps.punch" -> 13
+                m == "application/vnd.oasis.opendocument.text" -> 14
+                m == "application/hwp" || m == "application/hwp+zip" -> 15
+                m == "application/vnd.google-apps.folder" -> 17
+                m.startsWith("text/") -> 3
+                else -> {
+                    val ext = fileName.substringAfterLast('.', "").lowercase()
+                    when (ext) {
+                        "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp" -> 1
+                        "mp4", "mov", "webm", "mkv", "avi" -> 2
+                        "mp3", "wav", "m4a", "ogg", "aac", "flac" -> 4
+                        "json" -> 5
+                        "xls", "xlsx" -> 7
+                        "zip", "gz" -> 9
+                        "doc", "docx" -> 10
+                        "pdf" -> 11
+                        "ppt", "pptx" -> 12
+                        "odt" -> 14
+                        else -> 3
+                    }
+                }
+            }
+        }
     }
 }
 
