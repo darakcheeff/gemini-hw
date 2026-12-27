@@ -183,6 +183,7 @@ fun MainScreen(
     val listState = rememberLazyListState()
     val loadingStage by viewModel.loadingStage.collectAsState()
     val liveAutoDetect by viewModel.liveAutoDetect.collectAsState()
+    val isTaskMode by viewModel.isTaskMode.collectAsState()
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
 
     // Multi-device sync whenever the app returns to foreground
@@ -1196,8 +1197,9 @@ fun MainScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Surface(
+                                                onClick = { viewModel.setTaskMode(false) },
                                                 shape = RoundedCornerShape(20.dp),
-                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                color = if (!isTaskMode) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                                                 modifier = Modifier.height(40.dp)
                                             ) {
                                                 Box(
@@ -1207,18 +1209,15 @@ fun MainScreen(
                                                     Text(
                                                         text = "Чат",
                                                         style = MaterialTheme.typography.labelLarge,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                        color = if (!isTaskMode) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                 }
                                             }
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Surface(
-                                                onClick = {
-                                                    val accIdx = com.gemini.hw.core.auth.AuthRepository.getInstance(context).getActiveAccountIndex()
-                                                    taskBrowserTarget = "https://gemini.google.com/u/$accIdx/app" to "Новая задача (Браузер)"
-                                                },
+                                                onClick = { viewModel.setTaskMode(true) },
                                                 shape = RoundedCornerShape(20.dp),
-                                                color = Color.Transparent,
+                                                color = if (isTaskMode) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                                                 modifier = Modifier.height(40.dp)
                                             ) {
                                                 Row(
@@ -1639,7 +1638,11 @@ fun MainScreen(
                             com.gemini.hw.nativeapp.ui.components.RichContentTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
-                                placeholder = if (isTranscribing) "Распознавание речи..." else "Спросить Gemini",
+                                placeholder = when {
+                                    isTranscribing -> "Распознавание речи..."
+                                    isTaskMode -> "Опишите задачу"
+                                    else -> "Спросить Gemini"
+                                },
                                 onAttachmentReceived = { attachment ->
                                     viewModel.addAttachment(attachment)
                                     val label = if (attachment.mimeType.startsWith("image/")) "Изображение вставлено" else "Файл вставлен: ${attachment.name}"

@@ -177,7 +177,8 @@ class WebViewGeminiBridge(
     fun sendMessageStream(
         conversationId: String?,
         prompt: String,
-        modelId: String? = null
+        modelId: String? = null,
+        isTaskMode: Boolean = false
     ): Flow<ChatMessage> = callbackFlow {
         val messageId = "m_" + System.currentTimeMillis()
         val accountIndex = geminiClient.getActiveAccountIndex()
@@ -251,8 +252,18 @@ class WebViewGeminiBridge(
         val beforeMrCount = beforeMrCountRaw.toIntOrNull() ?: 0
 
         val escapedPrompt = JSONObject.quote(prompt)
+        val wantTaskJs = if (isTaskMode) "true" else "false"
         val sendScript = """
             (function(){
+              var wantTask = $wantTaskJs;
+              try {
+                var btns = document.querySelectorAll('button, [role="tab"], [role="button"]');
+                for (var i = 0; i < btns.length; i++) {
+                  var txt = (btns[i].innerText || '').trim().toLowerCase();
+                  if (wantTask && (txt === 'задача' || txt === 'task')) { btns[i].click(); break; }
+                  if (!wantTask && (txt === 'чат' || txt === 'chat')) { btns[i].click(); break; }
+                }
+              } catch(e) {}
               var ed = document.querySelector('rich-textarea div[contenteditable="true"], div[contenteditable="true"], textarea');
               if (!ed) return 'NO_EDITOR';
               ed.focus();

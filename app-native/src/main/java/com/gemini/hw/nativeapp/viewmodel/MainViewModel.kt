@@ -55,6 +55,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _liveAutoDetect = MutableStateFlow(uiPrefs.getBoolean("live_auto_detect", true))
     val liveAutoDetect: StateFlow<Boolean> = _liveAutoDetect.asStateFlow()
 
+    private val _isTaskMode = MutableStateFlow(false)
+    val isTaskMode: StateFlow<Boolean> = _isTaskMode.asStateFlow()
+
+    fun setTaskMode(enabled: Boolean) {
+        _isTaskMode.value = enabled
+    }
+
     fun setLiveAutoDetect(enabled: Boolean) {
         uiPrefs.edit().putBoolean("live_auto_detect", enabled).apply()
         _liveAutoDetect.value = enabled
@@ -955,7 +962,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         webViewBridge.sendMessageStream(
                             conversationId = convoId,
                             prompt = prompt,
-                            modelId = modelId
+                            modelId = modelId,
+                            isTaskMode = _isTaskMode.value
                         ).collect { responseMsg ->
                             usedWebChannel = true
                             handleChunk(responseMsg)
