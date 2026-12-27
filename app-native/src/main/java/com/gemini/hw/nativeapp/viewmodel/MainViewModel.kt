@@ -295,6 +295,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadInitialData() {
+        _lastSyncOnResumeMs.set(System.currentTimeMillis())
         viewModelScope.launch {
             if (!authRepository.hasValidSession()) {
                 _models.value = emptyList()
@@ -361,12 +362,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadInitialData()
     }
 
+    private val _lastRefreshConversationsMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val _lastSyncOnResumeMs = java.util.concurrent.atomic.AtomicLong(0L)
+
     private fun startLiveTaskSyncLoop() {
         liveTaskSyncJob?.cancel()
         liveTaskSyncJob = viewModelScope.launch {
             while (true) {
-                kotlinx.coroutines.delay(35_000L)
-                if (authRepository.hasValidSession() && !_isLoading.value) {
+                kotlinx.coroutines.delay(90_000L)
+                val hasActiveTask = _conversations.value.any { it.isTask && it.isUnread }
+                if (authRepository.hasValidSession() && !_isLoading.value && (hasActiveTask || _isTaskMode.value)) {
                     try {
                         val convoResult = client.getConversations()
                         if (convoResult.isSuccess) {
@@ -448,7 +453,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sendMessage("Ты действуешь как бот '${gem.name}'. ${gem.description}. Начнем диалог.")
     }
 
-    fun refreshConversations() {
+    fun refreshConversations(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val prev = _lastRefreshConversationsMs.get()
+        if (!force && (now - prev) < 4_000L) return
+        if (!_lastRefreshConversationsMs.compareAndSet(prev, now) && !force) return
         viewModelScope.launch {
             val convoResult = client.getConversations()
             if (convoResult.isSuccess) {
@@ -1385,6 +1394,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun syncOnResume() {
         if (!authRepository.hasValidSession()) return
+        val now = System.currentTimeMillis()
+        val prev = _lastSyncOnResumeMs.get()
+        if ((now - prev) < 5_000L) return
+        _lastSyncOnResumeMs.set(now)
         refreshConversations()
         val cid = _currentConversationId.value
         if (!_isLoading.value && !cid.isNullOrBlank() && cid.startsWith("c_") && !deletedConversationIds.contains(cid)) {
