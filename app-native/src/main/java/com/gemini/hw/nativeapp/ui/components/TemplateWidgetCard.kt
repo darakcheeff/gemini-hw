@@ -82,6 +82,7 @@ fun TemplateWidgetCard(
     var title: String? = block.headerTitle
     var eyebrow: String? = null
     val tabCards = mutableListOf<WidgetItemCard>()
+    val sharedTableRows = mutableListOf<List<String>>()
     val looseRows = mutableListOf<Pair<String, String>>()
     val looseTexts = mutableListOf<String>()
 
@@ -105,12 +106,38 @@ fun TemplateWidgetCard(
                 if (card != null) tabCards.add(card)
             }
             "table" -> {
-                extractTableRows(child, looseRows)
+                val matrix = extractMultiColumnTable(child)
+                if (matrix.isNotEmpty() && matrix.any { it.size >= 3 }) {
+                    sharedTableRows.addAll(matrix)
+                } else {
+                    extractTableRows(child, looseRows)
+                }
             }
             "text", "body", "paragraph" -> {
                 val t = child.optString("text", child.optString("content", ""))
                 if (t.isNotBlank()) looseTexts.add(t)
             }
+        }
+    }
+
+    // Distribute shared multi-column comparison table rows across their matching tab cards
+    if (tabCards.isNotEmpty() && sharedTableRows.isNotEmpty()) {
+        for (cIdx in tabCards.indices) {
+            val card = tabCards[cIdx]
+            if (card.rows.isEmpty()) {
+                val mapped = sharedTableRows.mapNotNull { cols ->
+                    val criterion = cols.getOrNull(0)?.trim().orEmpty()
+                    val value = cols.getOrNull(cIdx + 1)?.trim().orEmpty()
+                    if (criterion.isNotBlank() || value.isNotBlank()) {
+                        criterion to value.ifBlank { "—" }
+                    } else null
+                }
+                tabCards[cIdx] = card.copy(rows = mapped)
+            }
+        }
+    } else if (sharedTableRows.isNotEmpty()) {
+        sharedTableRows.forEach { cols ->
+            if (cols.size >= 2) looseRows.add(cols[0] to cols[1])
         }
     }
 
@@ -527,19 +554,53 @@ private fun extractWidgetCard(obj: JSONObject): WidgetItemCard? {
     return WidgetItemCard(title, badgeLabel, badgeTone, rows, paragraphs)
 }
 
+private fun unwrapCellText(raw: Any?): String {
+    return when (raw) {
+        null, JSONObject.NULL -> ""
+        is JSONObject -> raw.optString("text")
+            .ifBlank { raw.optString("label") }
+            .ifBlank { raw.optString("value") }
+            .ifBlank { raw.optString("title") }
+        is JSONArray -> buildList {
+            for (i in 0 until raw.length()) {
+                val s = unwrapCellText(raw.opt(i)).trim()
+                if (s.isNotEmpty()) add(s)
+            }
+        }.joinToString(", ")
+        else -> raw.toString()
+    }
+}
+
+private fun extractMultiColumnTable(tableObj: JSONObject): List<List<String>> {
+    val rows = tableObj.optJSONArray("rows") ?: return emptyList()
+    val result = mutableListOf<List<String>>()
+    for (i in 0 until rows.length()) {
+        val row = rows.opt(i)
+        if (row is JSONArray) {
+            result.add((0 until row.length()).map { unwrapCellText(row.opt(it)) })
+        } else if (row is JSONObject) {
+            val cells = row.optJSONArray("cells")
+            if (cells != null) {
+                result.add((0 until cells.length()).map { unwrapCellText(cells.opt(it)) })
+            }
+        }
+    }
+    return result
+}
+
 private fun extractTableRows(tableObj: JSONObject, out: MutableList<Pair<String, String>>) {
     val rows = tableObj.optJSONArray("rows") ?: return
     for (i in 0 until rows.length()) {
         val row = rows.opt(i)
         if (row is JSONArray && row.length() >= 2) {
-            out.add(row.optString(0) to row.optString(1))
+            out.add(unwrapCellText(row.opt(0)) to unwrapCellText(row.opt(1)))
         } else if (row is JSONObject) {
             val cells = row.optJSONArray("cells")
             if (cells != null && cells.length() >= 2) {
-                out.add(cells.optString(0) to cells.optString(1))
+                out.add(unwrapCellText(cells.opt(0)) to unwrapCellText(cells.opt(1)))
             } else {
-                val k = row.optString("label", row.optString("key", ""))
-                val v = row.optString("value", "")
+                val k = unwrapCellText(row.opt("label")).ifBlank { unwrapCellText(row.opt("key")) }
+                val v = unwrapCellText(row.opt("value"))
                 if (k.isNotBlank() || v.isNotBlank()) out.add(k to v)
             }
         }
