@@ -60,6 +60,7 @@ fun GeminiLiveDialog(
     val voiceMode by viewModel.voiceMode.collectAsState()
     val vadPauseMs by viewModel.vadPauseMs.collectAsState()
     val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
+    val liveAutoDetect by viewModel.liveAutoDetect.collectAsState()
 
     // Active engine can auto-fallback from S3 to Local VAD if S3 fails
     var activeMode by remember(voiceMode) { mutableStateOf(voiceMode) }
@@ -88,10 +89,10 @@ fun GeminiLiveDialog(
     val ttsSpokenRange by ttsManager.spokenRange.collectAsState()
     val ttsSpeakingId by ttsManager.speakingMessageId.collectAsState()
 
-    val captureManager = remember(vadPauseMs, voiceDebugEnabled) {
+    val captureManager = remember(vadPauseMs, voiceDebugEnabled, liveAutoDetect) {
         HybridVoiceCaptureManager(
             context = context,
-            pauseSilenceChunks = (vadPauseMs / 100).coerceIn(4, 15),
+            pauseSilenceChunks = if (liveAutoDetect) (maxOf(vadPauseMs, 1600) / 100).coerceIn(12, 30) else Int.MAX_VALUE,
             debugEnabled = voiceDebugEnabled
         )
     }
@@ -693,7 +694,15 @@ fun GeminiLiveDialog(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isCameraEnabled) Color.White else MaterialTheme.colorScheme.primary,
                                 textAlign = if (isShowingAnswer || isCameraEnabled) TextAlign.Start else TextAlign.Center,
-                                modifier = if (isShowingAnswer) Modifier.weight(1f) else Modifier.fillMaxWidth()
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = liveAutoDetect,
+                                onClick = { viewModel.setLiveAutoDetect(!liveAutoDetect) },
+                                label = {
+                                    Text(if (liveAutoDetect) "Авто" else "Вручную", fontSize = 11.sp)
+                                },
+                                modifier = Modifier.padding(end = if (isShowingAnswer && !isCameraEnabled) 6.dp else 0.dp)
                             )
                             if (isShowingAnswer && !isCameraEnabled) {
                                 FilterChip(

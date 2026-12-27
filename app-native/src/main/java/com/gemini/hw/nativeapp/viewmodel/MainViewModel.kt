@@ -17,6 +17,9 @@ import com.gemini.hw.nativeapp.audio.VoicePreferences
 import com.gemini.hw.nativeapp.audio.VoiceRecognitionMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +51,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _useWebChannel = MutableStateFlow(uiPrefs.getBoolean("use_webchannel", true))
     val useWebChannel: StateFlow<Boolean> = _useWebChannel.asStateFlow()
+
+    private val _liveAutoDetect = MutableStateFlow(uiPrefs.getBoolean("live_auto_detect", true))
+    val liveAutoDetect: StateFlow<Boolean> = _liveAutoDetect.asStateFlow()
+
+    fun setLiveAutoDetect(enabled: Boolean) {
+        uiPrefs.edit().putBoolean("live_auto_detect", enabled).apply()
+        _liveAutoDetect.value = enabled
+    }
+
+    private val _loadingStage = MutableStateFlow<String?>(null)
+    val loadingStage: StateFlow<String?> = _loadingStage.asStateFlow()
+
+    private val preUploadedUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val inFlightUploads = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<String?>>()
 
     fun setUseWebChannel(enabled: Boolean) {
         uiPrefs.edit().putBoolean("use_webchannel", enabled).apply()
@@ -146,6 +163,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addAttachment(attachment: Attachment) {
         _pendingAttachments.value = _pendingAttachments.value + attachment
+        // Pre-upload local files immediately in the background (without compression) like the browser
+        if (attachment.driveId == null && attachment.photosMediaKey == null &&
+            attachment.url.isNullOrBlank() && !attachment.localUri.isNullOrBlank()
+        ) {
+            val key = attachment.localUri!!
+            if (!preUploadedUrls.containsKey(key) && !inFlightUploads.containsKey(key)) {
+                val job = viewModelScope.async {
+                    try {
+                        val uri = android.net.Uri.parse(key)
+                        val bytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                            java.io.File(uri.path!!).readBytes()
+                        } else {
+                            getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        }
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            val res = client.uploadFile(bytes, attachment.name, attachment.mimeType)
+                            val ref = res.getOrNull()
+                            if (ref != null) {
+                                preUploadedUrls[key] = ref
+                                _pendingAttachments.value = _pendingAttachments.value.map {
+                                    if (it.id == attachment.id && it.url.isNullOrBlank()) it.copy(url = ref) else it
+                                }
+                            }
+                            ref
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        inFlightUploads.remove(key)
+                    }
+                }
+                inFlightUploads[key] = job
+            }
+        }
     }
 
     fun removeAttachment(attachmentId: String) {
@@ -620,7 +671,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         generationJob?.cancel()
         activeTranscribeJob?.cancel()
         _isLoading.value = false
+        _loadingStage.value = null
         isTranscribing.value = false
+        clearAttachments()
         _currentNotebook.value = null
         _currentConversationId.value = conversationId
         _messages.value = emptyList()
@@ -666,7 +719,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         generationJob?.cancel()
         activeTranscribeJob?.cancel()
         _isLoading.value = false
+        _loadingStage.value = null
         isTranscribing.value = false
+        clearAttachments()
         _currentNotebook.value = null
         _currentConversationId.value = null
         _messages.value = emptyList()
@@ -725,6 +780,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         generationJob?.cancel()
         generationJob = null
         _isLoading.value = false
+        _loadingStage.value = null
         _messages.value = _messages.value.map { msg ->
             if (msg.isStreaming) msg.copy(isStreaming = false) else msg
         }
@@ -736,10 +792,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         targetNotebookId: String? = null,
         parentMessageId: String? = null
     ) {
-        val requestSessionToken = activeChatSessionToken.get()
+        val requestSessionToken = activeChatSessionToken.incrementAndGet()
         generationJob?.cancel()
         generationJob = viewModelScope.launch {
             _isLoading.value = true
+            _loadingStage.value = null
             val convoId = _currentConversationId.value
             val currentModel = _selectedModel.value
             val modelId = currentModel?.id ?: GeminiModel.MODEL_FLASH_3_8.id
@@ -748,63 +805,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: _conversations.value.firstOrNull { it.id == convoId }?.notebookId
 
             try {
-                // Upload local attachments if any.
-                // Drive images use zero-download cloud references (driveId + lh3 URL);
-                // Google Photos (photosMediaKey) transparently fetch from lh3.google.com and upload via Scotty
-                // because legacy StreamGenerate rejects field 8 mediaKey references.
-                val readyAttachments = attachments.map { att ->
-                    if (!att.photosMediaKey.isNullOrBlank()) {
-                        try {
-                            val accIdx = client.getActiveAccountIndex()
-                            val photoDirectUrl = att.previewUrl?.takeIf { it.startsWith("https://") }
-                                ?: "https://lh3.google.com/u/$accIdx/p/${att.photosMediaKey}=w2048"
-                            val dlRes = client.downloadCloudFileBytes(
-                                fileId = att.photosMediaKey!!,
-                                pageUrl = photoDirectUrl,
-                                directImageUrl = photoDirectUrl,
-                                fallbackMime = att.mimeType.ifBlank { "image/jpeg" }
-                            )
-                            if (dlRes.isSuccess) {
-                                val (bytes, resolvedMime) = dlRes.getOrThrow()
-                                val uploadRes = client.uploadFile(bytes, att.name, resolvedMime)
-                                if (uploadRes.isSuccess) {
-                                    att.copy(
-                                        url = uploadRes.getOrThrow(),
-                                        mimeType = resolvedMime,
-                                        photosMediaKey = null
+                // Upload attachments in parallel (NO compression), reusing background pre-uploads if ready.
+                val needUploadCount = attachments.count {
+                    !it.photosMediaKey.isNullOrBlank() || (it.driveId == null && it.url.isNullOrBlank() && !it.localUri.isNullOrBlank())
+                }
+                val uploadedDone = java.util.concurrent.atomic.AtomicInteger(0)
+                if (needUploadCount > 0) {
+                    _loadingStage.value = "Загрузка файлов (0/$needUploadCount)..."
+                }
+                val readyAttachments = coroutineScope {
+                    attachments.map { att ->
+                        async {
+                            val result = if (!att.photosMediaKey.isNullOrBlank()) {
+                                try {
+                                    val accIdx = client.getActiveAccountIndex()
+                                    val photoDirectUrl = att.previewUrl?.takeIf { it.startsWith("https://") }
+                                        ?: "https://lh3.google.com/u/$accIdx/p/${att.photosMediaKey}=w2048"
+                                    val dlRes = client.downloadCloudFileBytes(
+                                        fileId = att.photosMediaKey!!,
+                                        pageUrl = photoDirectUrl,
+                                        directImageUrl = photoDirectUrl,
+                                        fallbackMime = att.mimeType.ifBlank { "image/jpeg" }
                                     )
-                                } else att
-                            } else att
-                        } catch (e: Exception) {
-                            android.util.Log.e("MainViewModel", "Photos fallback upload failed: ${e.message}")
-                            att
-                        }
-                    } else if (att.driveId == null && att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()) {
-                        try {
-                            val uri = android.net.Uri.parse(att.localUri)
-                            val bytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                                java.io.File(uri.path!!).readBytes()
-                            } else {
-                                getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            }
-                            if (bytes != null && bytes.isNotEmpty()) {
-                                val uploadRes = client.uploadFile(bytes, att.name, att.mimeType)
-                                if (uploadRes.isSuccess) {
-                                    att.copy(url = uploadRes.getOrThrow())
-                                } else {
+                                    if (dlRes.isSuccess) {
+                                        val (bytes, resolvedMime) = dlRes.getOrThrow()
+                                        val uploadRes = client.uploadFile(bytes, att.name, resolvedMime)
+                                        if (uploadRes.isSuccess) {
+                                            att.copy(
+                                                url = uploadRes.getOrThrow(),
+                                                mimeType = resolvedMime,
+                                                photosMediaKey = null
+                                            )
+                                        } else att
+                                    } else att
+                                } catch (e: Exception) {
+                                    android.util.Log.e("MainViewModel", "Photos fallback upload failed: ${e.message}")
                                     att
+                                }
+                            } else if (att.driveId == null && att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()) {
+                                val key = att.localUri!!
+                                val cachedRef = preUploadedUrls[key] ?: inFlightUploads[key]?.await()
+                                if (!cachedRef.isNullOrBlank()) {
+                                    att.copy(url = cachedRef)
+                                } else {
+                                    try {
+                                        val uri = android.net.Uri.parse(key)
+                                        val bytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                                            java.io.File(uri.path!!).readBytes()
+                                        } else {
+                                            getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                        }
+                                        if (bytes != null && bytes.isNotEmpty()) {
+                                            val uploadRes = client.uploadFile(bytes, att.name, att.mimeType)
+                                            if (uploadRes.isSuccess) {
+                                                val ref = uploadRes.getOrThrow()
+                                                preUploadedUrls[key] = ref
+                                                att.copy(url = ref)
+                                            } else att
+                                        } else att
+                                    } catch (e: Exception) {
+                                        android.util.Log.e("MainViewModel", "Failed to upload attachment ${att.name}: ${e.message}")
+                                        att
+                                    }
                                 }
                             } else {
                                 att
                             }
-                        } catch (e: Exception) {
-                            android.util.Log.e("MainViewModel", "Failed to upload attachment ${att.name}: ${e.message}")
-                            att
+                            if (needUploadCount > 0 &&
+                                (!att.photosMediaKey.isNullOrBlank() || (att.driveId == null && att.url.isNullOrBlank() && !att.localUri.isNullOrBlank()))
+                            ) {
+                                val done = uploadedDone.incrementAndGet()
+                                _loadingStage.value = if (done < needUploadCount) "Загрузка файлов ($done/$needUploadCount)..." else null
+                            }
+                            result
                         }
-                    } else {
-                        att
-                    }
-                }.toMutableList()
+                    }.awaitAll().toMutableList()
+                }
+                _loadingStage.value = null
 
                 if (currentNotebookId != null) {
                     val nbSources = gemsAndSparkRepo.getSourcesForNotebook(currentNotebookId)
@@ -1008,7 +1085,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     text = "Ошибка: ${e.localizedMessage ?: "Сбой соединения"}"
                 )
             } finally {
+                _loadingStage.value = null
                 _isLoading.value = false
+                if (activeChatSessionToken.get() == requestSessionToken) {
+                    refreshConversations()
+                }
             }
         }
     }
@@ -1253,9 +1334,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Edit a previously sent message and regenerate response from parent server turn context
+     * Edit a previously sent message (text and/or attachments) and regenerate response from parent server turn context.
      */
-    fun editMessage(messageId: String, newText: String) {
+    fun editMessage(messageId: String, newText: String, newAttachments: List<Attachment>? = null) {
         val list = _messages.value.toMutableList()
         val index = list.indexOfFirst { it.id == messageId }
         if (index >= 0) {
@@ -1263,11 +1344,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val parentCtx = if (!prevModelMsg?.responseId.isNullOrBlank()) {
                 "${prevModelMsg?.responseId}|${prevModelMsg?.choiceId.orEmpty()}"
             } else null
-            val edited = list[index].copy(text = newText)
+            val finalAttachments = newAttachments ?: list[index].attachments
+            val edited = list[index].copy(text = newText, attachments = finalAttachments)
             val subList = list.subList(0, index + 1).toMutableList()
             subList[index] = edited
             _messages.value = subList
-            dispatchToGemini(newText, emptyList(), parentMessageId = parentCtx)
+            dispatchToGemini(newText, finalAttachments, parentMessageId = parentCtx)
+        }
+    }
+
+    /**
+     * Regenerates a model reply by re-sending its preceding user message from the parent turn context.
+     */
+    fun regenerateMessage(modelMessageId: String) {
+        val list = _messages.value
+        val modelIndex = list.indexOfFirst { it.id == modelMessageId }
+        if (modelIndex < 0) return
+        val userIndex = list.take(modelIndex).indexOfLast { it.role == MessageRole.USER }
+        if (userIndex < 0) return
+        val userMsg = list[userIndex]
+        val prevModelMsg = list.take(userIndex).lastOrNull { it.role == MessageRole.MODEL }
+        val parentCtx = if (!prevModelMsg?.responseId.isNullOrBlank()) {
+            "${prevModelMsg?.responseId}|${prevModelMsg?.choiceId.orEmpty()}"
+        } else null
+        _messages.value = list.subList(0, userIndex + 1).toList()
+        dispatchToGemini(userMsg.text, userMsg.attachments, parentMessageId = parentCtx)
+    }
+
+    /**
+     * Multi-device sync: refreshes the conversation list and pulls latest turns for the open chat
+     * when returning to the app or after finishing a reply.
+     */
+    fun syncOnResume() {
+        if (!authRepository.hasValidSession()) return
+        refreshConversations()
+        val cid = _currentConversationId.value
+        if (!_isLoading.value && !cid.isNullOrBlank() && cid.startsWith("c_") && !deletedConversationIds.contains(cid)) {
+            val token = activeChatSessionToken.get()
+            viewModelScope.launch {
+                val res = client.getConversationMessages(cid)
+                val synced = res.getOrNull()
+                if (!synced.isNullOrEmpty() &&
+                    activeChatSessionToken.get() == token &&
+                    _currentConversationId.value == cid &&
+                    !_isLoading.value
+                ) {
+                    _messages.value = synced
+                }
+            }
         }
     }
 

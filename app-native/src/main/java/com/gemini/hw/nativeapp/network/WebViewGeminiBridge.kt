@@ -288,6 +288,11 @@ class WebViewGeminiBridge(
             throw IllegalStateException("WebView send failed: $sendRes")
         }
         Log.d(TAG, "WebView sent prompt (beforeMr=$beforeMrCount, beforeAny=$beforeCount, model=$modelId)")
+        com.gemini.hw.core.network.NetworkDebugLog.log(
+            event = "WC_SEND",
+            target = if (rawCid.isNotBlank()) "c_$rawCid" else "new",
+            note = "model=${modelId ?: "default"} len=${prompt.length}"
+        )
 
         val lastText = AtomicReference("")
         val lastThoughts = AtomicReference("")
@@ -318,6 +323,7 @@ class WebViewGeminiBridge(
                     stablePolls++
                 }
 
+                val prevGot = gotAnyContent.get()
                 if (text.isNotEmpty()) {
                     lastText.set(text)
                     gotAnyContent.set(true)
@@ -325,6 +331,14 @@ class WebViewGeminiBridge(
                 if (thoughts.isNotEmpty()) {
                     lastThoughts.set(thoughts)
                     gotAnyContent.set(true)
+                }
+                if (!prevGot && gotAnyContent.get()) {
+                    com.gemini.hw.core.network.NetworkDebugLog.log(
+                        event = "WC_FIRST",
+                        target = resolvedConvoId.get().ifBlank { "new" },
+                        ttfbMs = System.currentTimeMillis() - streamStart,
+                        note = "text=${text.length} thoughts=${thoughts.length}"
+                    )
                 }
 
                 if (gotAnyContent.get()) {
@@ -436,8 +450,21 @@ class WebViewGeminiBridge(
                 delay(POLL_INTERVAL_MS)
             }
             if (!gotAnyContent.get()) {
+                com.gemini.hw.core.network.NetworkDebugLog.log(
+                    event = "WC_ERR",
+                    target = resolvedConvoId.get().ifBlank { "new" },
+                    durationMs = System.currentTimeMillis() - streamStart,
+                    note = "empty response",
+                    isError = true
+                )
                 throw IllegalStateException("WebView WebChannel returned empty response")
             }
+            com.gemini.hw.core.network.NetworkDebugLog.log(
+                event = "WC_DONE",
+                target = resolvedConvoId.get().ifBlank { "new" },
+                durationMs = System.currentTimeMillis() - streamStart,
+                bytes = lastText.get().length
+            )
             close()
         } catch (e: CancellationException) {
             // Stop generation in WebView if user cancelled/switched chats

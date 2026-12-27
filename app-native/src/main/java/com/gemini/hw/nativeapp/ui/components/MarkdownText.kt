@@ -1,5 +1,8 @@
 package com.gemini.hw.nativeapp.ui.components
 
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,9 +23,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -53,7 +61,8 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurface,
     isUser: Boolean = false,
-    onOpenCanvas: ((code: String, lang: String) -> Unit)? = null
+    onOpenCanvas: ((code: String, lang: String) -> Unit)? = null,
+    onAskGeminiQuote: ((String) -> Unit)? = null
 ) {
     if (isUser || text.isBlank()) {
         Text(
@@ -72,7 +81,89 @@ fun MarkdownText(
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val clipboardManager = LocalClipboardManager.current
+    val hostView = LocalView.current
+    val baseToolbar = LocalTextToolbar.current
 
+    val customToolbar = remember(baseToolbar, hostView, onAskGeminiQuote, clipboardManager) {
+        if (onAskGeminiQuote == null) {
+            baseToolbar
+        } else {
+            object : TextToolbar {
+                private var actionMode: ActionMode? = null
+                override val status: TextToolbarStatus
+                    get() = if (actionMode != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
+
+                override fun showMenu(
+                    rect: Rect,
+                    onCopyRequested: (() -> Unit)?,
+                    onPasteRequested: (() -> Unit)?,
+                    onCutRequested: (() -> Unit)?,
+                    onSelectAllRequested: (() -> Unit)?
+                ) {
+                    actionMode?.finish()
+                    val callback = object : ActionMode.Callback2() {
+                        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                            if (onCopyRequested != null) {
+                                menu.add(Menu.NONE, 1, 0, "Копировать")
+                                menu.add(Menu.NONE, 2, 1, "Спросить Gemini")
+                            }
+                            if (onSelectAllRequested != null) {
+                                menu.add(Menu.NONE, 3, 2, "Выделить всё")
+                            }
+                            return true
+                        }
+
+                        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+                        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                            return when (item.itemId) {
+                                1 -> {
+                                    onCopyRequested?.invoke()
+                                    mode.finish()
+                                    true
+                                }
+                                2 -> {
+                                    onCopyRequested?.invoke()
+                                    val selected = clipboardManager.getText()?.text?.trim().orEmpty()
+                                    if (selected.isNotBlank()) {
+                                        onAskGeminiQuote(selected)
+                                    }
+                                    mode.finish()
+                                    true
+                                }
+                                3 -> {
+                                    onSelectAllRequested?.invoke()
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+
+                        override fun onDestroyActionMode(mode: ActionMode) {
+                            if (actionMode === mode) actionMode = null
+                        }
+
+                        override fun onGetContentRect(mode: ActionMode, view: android.view.View, outRect: android.graphics.Rect) {
+                            outRect.set(
+                                rect.left.toInt(),
+                                rect.top.toInt(),
+                                rect.right.toInt(),
+                                rect.bottom.toInt()
+                            )
+                        }
+                    }
+                    actionMode = hostView.startActionMode(callback, ActionMode.TYPE_FLOATING)
+                }
+
+                override fun hide() {
+                    actionMode?.finish()
+                    actionMode = null
+                }
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalTextToolbar provides customToolbar) {
     SelectionContainer(modifier = modifier) {
     Column {
         blocks.forEachIndexed { index, block ->
@@ -335,53 +426,99 @@ fun MarkdownText(
 
                 is MarkdownBlock.Table -> {
                     if (index > 0) Spacer(modifier = Modifier.height(8.dp))
-                    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-                            .clip(RoundedCornerShape(8.dp))
-                    ) {
-                        if (block.headers.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .background(headerBg)
-                                    .padding(vertical = 8.dp)
-                            ) {
-                                block.headers.forEach { cell ->
-                                    Text(
-                                        text = parseInlineMarkdown(cell, primaryColor, codeBgColor, color),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = color,
-                                        modifier = Modifier
-                                            .widthIn(min = 90.dp, max = 220.dp)
-                                            .padding(horizontal = 10.dp)
-                                    )
-                                }
+                    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                    val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                    val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0)
+                    if (colCount > 0) {
+                        val useWeightedTwoCol = colCount == 2
+                        val colWidths = remember(block) {
+                            (0 until colCount).map { cIdx ->
+                                val hLen = block.headers.getOrNull(cIdx)?.length ?: 0
+                                val maxRowLen = block.rows.maxOfOrNull { it.getOrNull(cIdx)?.length ?: 0 } ?: 0
+                                val maxChars = maxOf(hLen, maxRowLen)
+                                (maxChars * 7.5f + 26f).coerceIn(96f, 220f).dp
                             }
-                            HorizontalDivider(color = borderColor, thickness = 1.dp)
                         }
-                        block.rows.forEachIndexed { rIdx, rowCells ->
-                            Row(modifier = Modifier.padding(vertical = 7.dp)) {
-                                val colCount = maxOf(block.headers.size, rowCells.size)
-                                for (cIdx in 0 until colCount) {
-                                    val cellText = rowCells.getOrElse(cIdx) { "" }
-                                    Text(
-                                        text = parseInlineMarkdown(cellText, primaryColor, codeBgColor, color),
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp,
-                                        color = color,
-                                        modifier = Modifier
-                                            .widthIn(min = 90.dp, max = 220.dp)
-                                            .padding(horizontal = 10.dp)
-                                    )
-                                }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                        ) {
+                            val scrollModifier = if (useWeightedTwoCol) {
+                                Modifier.fillMaxWidth()
+                            } else {
+                                Modifier.horizontalScroll(rememberScrollState())
                             }
-                            if (rIdx < block.rows.lastIndex) {
-                                HorizontalDivider(color = borderColor.copy(alpha = 0.5f), thickness = 0.5.dp)
+                            Column(modifier = scrollModifier) {
+                                if (block.headers.isNotEmpty()) {
+                                    Row(
+                                        modifier = (if (useWeightedTwoCol) Modifier.fillMaxWidth() else Modifier)
+                                            .background(headerBg)
+                                            .height(IntrinsicSize.Min),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        for (cIdx in 0 until colCount) {
+                                            val cell = block.headers.getOrElse(cIdx) { "" }
+                                            val cellMod = if (useWeightedTwoCol) {
+                                                Modifier.weight(if (cIdx == 0) 0.38f else 0.62f)
+                                            } else {
+                                                Modifier.width(colWidths[cIdx])
+                                            }
+                                            Text(
+                                                text = parseInlineMarkdown(cell, primaryColor, codeBgColor, color),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                color = color,
+                                                modifier = cellMod.padding(horizontal = 10.dp, vertical = 8.dp)
+                                            )
+                                            if (cIdx < colCount - 1) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxHeight()
+                                                        .width(0.5.dp)
+                                                        .background(borderColor.copy(alpha = 0.55f))
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = borderColor, thickness = 1.dp)
+                                }
+                                block.rows.forEachIndexed { rIdx, rowCells ->
+                                    Row(
+                                        modifier = (if (useWeightedTwoCol) Modifier.fillMaxWidth() else Modifier)
+                                            .height(IntrinsicSize.Min),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        for (cIdx in 0 until colCount) {
+                                            val cellText = rowCells.getOrElse(cIdx) { "" }
+                                            val cellMod = if (useWeightedTwoCol) {
+                                                Modifier.weight(if (cIdx == 0) 0.38f else 0.62f)
+                                            } else {
+                                                Modifier.width(colWidths[cIdx])
+                                            }
+                                            Text(
+                                                text = parseInlineMarkdown(cellText, primaryColor, codeBgColor, color),
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                color = color,
+                                                modifier = cellMod.padding(horizontal = 10.dp, vertical = 7.dp)
+                                            )
+                                            if (cIdx < colCount - 1) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxHeight()
+                                                        .width(0.5.dp)
+                                                        .background(borderColor.copy(alpha = 0.45f))
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (rIdx < block.rows.lastIndex) {
+                                        HorizontalDivider(color = borderColor.copy(alpha = 0.5f), thickness = 0.5.dp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -389,6 +526,7 @@ fun MarkdownText(
                 }
             }
         }
+    }
     }
     }
 }

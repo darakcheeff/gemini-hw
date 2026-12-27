@@ -60,7 +60,8 @@ fun RichContentTextField(
     onAttachmentReceived: (Attachment) -> Unit,
     onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    maxLines: Int = 4
+    maxLines: Int = 4,
+    clearFocusSignal: Int = 0
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
@@ -74,6 +75,18 @@ fun RichContentTextField(
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnAttachment by rememberUpdatedState(onAttachmentReceived)
     val latestOnFocusChange by rememberUpdatedState(onFocusChange)
+
+    LaunchedEffect(clearFocusSignal) {
+        if (clearFocusSignal > 0) {
+            editTextRef?.let { et ->
+                et.clearFocus()
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(et.windowToken, 0)
+            }
+            isFocused = false
+            latestOnFocusChange(false)
+        }
+    }
 
     Box(
         contentAlignment = Alignment.CenterStart,
@@ -184,7 +197,7 @@ fun RichContentTextField(
     }
 }
 
-private fun copyUriToCacheAttachment(context: Context, uri: Uri): Attachment? {
+fun copyUriToCacheAttachment(context: Context, uri: Uri): Attachment? {
     return try {
         val resolver = context.contentResolver
         val rawMime = resolver.getType(uri)

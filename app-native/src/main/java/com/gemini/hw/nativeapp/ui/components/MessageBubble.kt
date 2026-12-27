@@ -8,7 +8,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,12 +48,17 @@ fun MessageBubble(
     onToggleThoughts: (() -> Unit)? = null,
     isPromptSaved: Boolean = false,
     onToggleSavePrompt: (() -> Unit)? = null,
-    onSendOption: ((String) -> Unit)? = null
+    onSendOption: ((String) -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
+    onAskGeminiQuote: ((String) -> Unit)? = null,
+    onEditWithAttachments: ((String, List<Attachment>) -> Unit)? = null,
+    onPickAttachmentForEdit: (((Attachment) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var isEditing by remember { mutableStateOf(false) }
-    var editText by remember(message.text) { mutableStateOf(message.text) }
+    var isEditing by remember(message.id) { mutableStateOf(false) }
+    var editText by remember(message.id, message.text) { mutableStateOf(message.text) }
+    var editAttachments by remember(message.id, message.attachments) { mutableStateOf(message.attachments) }
     var localShowThoughts by remember(message.id) { mutableStateOf(false) }
     val showThoughts = if (onToggleThoughts != null) thoughtsExpanded else localShowThoughts
     var activeVideoFile by remember { mutableStateOf<Pair<File, Attachment>?>(null) }
@@ -101,6 +108,76 @@ fun MessageBubble(
         ) {
             Column {
                 if (isEditing) {
+                    if (editAttachments.isNotEmpty() || onPickAttachmentForEdit != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            editAttachments.forEach { att ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = att.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 120.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Удалить вложение",
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable { editAttachments = editAttachments.filter { it.id != att.id } }
+                                        )
+                                    }
+                                }
+                            }
+                            if (onPickAttachmentForEdit != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clickable {
+                                            onPickAttachmentForEdit { newAtt ->
+                                                editAttachments = editAttachments + newAtt
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = "Добавить вложение",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Text(
+                                            "Файл",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = editText,
                         onValueChange = { editText = it },
@@ -111,12 +188,20 @@ fun MessageBubble(
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(onClick = { isEditing = false }) {
+                        TextButton(onClick = {
+                            isEditing = false
+                            editText = message.text
+                            editAttachments = message.attachments
+                        }) {
                             Text("Отмена")
                         }
                         Button(onClick = {
                             isEditing = false
-                            onEdit(editText)
+                            if (onEditWithAttachments != null) {
+                                onEditWithAttachments(editText, editAttachments)
+                            } else {
+                                onEdit(editText)
+                            }
                         }) {
                             Text("Сохранить")
                         }
@@ -142,7 +227,8 @@ fun MessageBubble(
                                         language = lang
                                     )
                                 )
-                            }
+                            },
+                            onAskGeminiQuote = onAskGeminiQuote
                         )
                     }
 
@@ -496,6 +582,21 @@ fun MessageBubble(
                             contentDescription = if (isSpeaking) "Остановить" else "Озвучить",
                             modifier = Modifier.size(16.dp),
                             tint = if (isSpeaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Regenerate button (model messages only)
+                if (!isUser && onRegenerate != null) {
+                    IconButton(
+                        onClick = onRegenerate,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Перегенерировать ответ",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

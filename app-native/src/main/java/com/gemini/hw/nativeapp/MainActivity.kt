@@ -167,8 +167,41 @@ fun MainScreen(
 
     var inputText by remember { mutableStateOf("") }
     var isInputFocused by remember { mutableStateOf(false) }
+    var clearFocusSignal by remember { mutableIntStateOf(0) }
+    var editAttachmentCallback by remember { mutableStateOf<((Attachment) -> Unit)?>(null) }
+    val editFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val cb = editAttachmentCallback
+        editAttachmentCallback = null
+        if (uri != null && cb != null) {
+            val att = com.gemini.hw.nativeapp.ui.components.copyUriToCacheAttachment(context, uri)
+            if (att != null) cb(att)
+        }
+    }
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
+    val loadingStage by viewModel.loadingStage.collectAsState()
+    val liveAutoDetect by viewModel.liveAutoDetect.collectAsState()
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+
+    // Multi-device sync whenever the app returns to foreground
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.syncOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Isolate draft/input state cleanly when switching chats
+    LaunchedEffect(currentConvoId) {
+        inputText = ""
+        isInputFocused = false
+        clearFocusSignal++
+    }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
         if (messages.isNotEmpty()) {
@@ -1121,9 +1154,13 @@ fun MainScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .pointerInput(Unit) {
-                            detectTapGestures(onTap = { focusManager.clearFocus() })
+                            detectTapGestures(onTap = {
+                                focusManager.clearFocus()
+                                clearFocusSignal++
+                            })
                         }
                 ) {
+                key(currentConvoId ?: "__new__") {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize()
@@ -1258,6 +1295,21 @@ fun MainScreen(
                             MessageBubble(
                                 message = msg,
                                 onEdit = { newText -> viewModel.editMessage(msg.id, newText) },
+                                onEditWithAttachments = { newText, newAtts ->
+                                    viewModel.editMessage(msg.id, newText, newAtts)
+                                },
+                                onPickAttachmentForEdit = { cb ->
+                                    editAttachmentCallback = cb
+                                    editFilePickerLauncher.launch(arrayOf("*/*"))
+                                },
+                                onRegenerate = if (msg.role == MessageRole.MODEL) {
+                                    { if (!isLoading) viewModel.regenerateMessage(msg.id) }
+                                } else null,
+                                onAskGeminiQuote = { quote ->
+                                    val quotedBlock = quote.lines().joinToString("\n") { "> $it" }
+                                    inputText = if (inputText.isBlank()) "$quotedBlock\n\n" else "$inputText\n\n$quotedBlock\n\n"
+                                    Toast.makeText(context, "Цитата добавлена в поле ввода", Toast.LENGTH_SHORT).show()
+                                },
                                 onBranch = { viewModel.createBranchInNewChat(msg) },
                                 onOpenCanvas = { doc -> viewModel.openCanvas(doc) },
                                 speakingMessageId = speakingMsgId,
@@ -1310,10 +1362,10 @@ fun MainScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = if (elapsedSec > 0) {
-                                            "${selectedModel?.shortName ?: "Gemini"} думает... ${elapsedSec} с"
-                                        } else {
-                                            "${selectedModel?.shortName ?: "Gemini"} думает..."
+                                        text = when {
+                                            !loadingStage.isNullOrBlank() -> loadingStage!!
+                                            elapsedSec > 0 -> "${selectedModel?.shortName ?: "Gemini"} думает... ${elapsedSec} с"
+                                            else -> "${selectedModel?.shortName ?: "Gemini"} думает..."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1322,6 +1374,7 @@ fun MainScreen(
                             }
                         }
                     }
+                }
                 }
 
                     // Floating round button on top of the screen to collapse expanded thoughts from anywhere
@@ -1581,6 +1634,7 @@ fun MainScreen(
 
                             Spacer(modifier = Modifier.width(6.dp))
 
+                            key(currentConvoId ?: "__new__") {
                             com.gemini.hw.nativeapp.ui.components.RichContentTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
@@ -1592,8 +1646,10 @@ fun MainScreen(
                                 },
                                 onFocusChange = { isInputFocused = it },
                                 maxLines = 4,
+                                clearFocusSignal = clearFocusSignal,
                                 modifier = Modifier.weight(1f)
                             )
+                            }
 
                             AnimatedVisibility(visible = showVoiceButtons) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1609,6 +1665,7 @@ fun MainScreen(
                                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                                     if (!isTranscribing) {
                                                         focusManager.clearFocus()
+                                                        clearFocusSignal++
                                                         dictationBaseText = inputText.trim()
                                                         voicePartialPreview = ""
                                                         if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
@@ -1738,6 +1795,7 @@ fun MainScreen(
                                             inputText = ""
                                             selectedTool = null
                                             focusManager.clearFocus()
+                                            clearFocusSignal++
                                             viewModel.clearAttachments()
                                             viewModel.sendMessage(textToSend, attsToSend)
                                         }

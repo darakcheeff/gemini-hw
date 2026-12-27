@@ -2596,6 +2596,45 @@ object OkClientProvider {
                 .writeTimeout(60, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val t0 = System.currentTimeMillis()
+                    val url = req.url
+                    val rpc = url.queryParameter("rpcids")
+                    val shortPath = url.encodedPath.substringAfterLast('/').ifBlank { url.host }
+                    val target = buildString {
+                        append(req.method).append(' ').append(shortPath)
+                        if (!rpc.isNullOrBlank()) append("?rpcids=").append(rpc)
+                        else if (url.host.contains("push.clients6")) {
+                            val cmd = req.header("X-Goog-Upload-Command")
+                            if (!cmd.isNullOrBlank()) append(" [").append(cmd).append(']')
+                        }
+                    }
+                    try {
+                        val resp = chain.proceed(req)
+                        val ttfb = System.currentTimeMillis() - t0
+                        val len = resp.header("Content-Length")?.toIntOrNull()
+                        NetworkDebugLog.log(
+                            event = "HTTP",
+                            target = target,
+                            ttfbMs = ttfb,
+                            code = resp.code,
+                            bytes = len,
+                            isError = !resp.isSuccessful || ttfb > 8000L
+                        )
+                        resp
+                    } catch (e: Exception) {
+                        val dt = System.currentTimeMillis() - t0
+                        NetworkDebugLog.log(
+                            event = "ERR",
+                            target = target,
+                            durationMs = dt,
+                            note = "${e.javaClass.simpleName}: ${e.message}",
+                            isError = true
+                        )
+                        throw e
+                    }
+                }
                 .build().also { instance = it }
         }
     }

@@ -300,6 +300,71 @@ fun SettingsDialog(
                     }
                 }
 
+                // Network timings & retry log viewer
+                var showNetLog by remember { mutableStateOf(false) }
+                var netLogText by remember { mutableStateOf("") }
+                val netCtx = androidx.compose.ui.platform.LocalContext.current
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Лог сети и таймингов (GeminiPerf)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "HTTP-коды, TTFB, таймауты и ошибки (последние 200)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = {
+                                netLogText = com.gemini.hw.core.network.NetworkDebugLog.getFormattedText()
+                                showNetLog = !showNetLog
+                            }) {
+                                Text(if (showNetLog) "Скрыть" else "Открыть")
+                            }
+                        }
+                        if (showNetLog) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(onClick = {
+                                    netLogText = com.gemini.hw.core.network.NetworkDebugLog.getFormattedText()
+                                }) { Text("Обновить") }
+                                TextButton(onClick = {
+                                    val cm = netCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("GeminiPerf", netLogText))
+                                    android.widget.Toast.makeText(netCtx, "Лог скопирован", android.widget.Toast.LENGTH_SHORT).show()
+                                }) { Text("Копировать") }
+                                TextButton(onClick = {
+                                    com.gemini.hw.core.network.NetworkDebugLog.clear()
+                                    netLogText = ""
+                                }) { Text("Очистить") }
+                            }
+                            Text(
+                                text = netLogText.ifBlank { "Лог пуст" },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp)
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
