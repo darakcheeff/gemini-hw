@@ -52,6 +52,11 @@ sealed class MarkdownBlock {
     data class Blockquote(val text: String) : MarkdownBlock()
     data class Image(val altText: String, val url: String) : MarkdownBlock()
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock()
+    data class TemplateWidget(
+        val templateName: String,
+        val headerTitle: String?,
+        val jsonPayload: String
+    ) : MarkdownBlock()
     object HorizontalRule : MarkdownBlock()
 }
 
@@ -524,6 +529,17 @@ fun MarkdownText(
                     }
                     if (index < blocks.lastIndex) Spacer(modifier = Modifier.height(8.dp))
                 }
+
+                is MarkdownBlock.TemplateWidget -> {
+                    if (index > 0) Spacer(modifier = Modifier.height(10.dp))
+                    TemplateWidgetCard(
+                        block = block,
+                        primaryColor = primaryColor,
+                        codeBgColor = codeBgColor,
+                        textColor = color
+                    )
+                    if (index < blocks.lastIndex) Spacer(modifier = Modifier.height(10.dp))
+                }
             }
         }
     }
@@ -531,9 +547,32 @@ fun MarkdownText(
     }
 }
 
+private val TEMPLATE_WIDGET_REGEX = Regex(
+    """<TemplateWidget\s+([^>]*)>([\s\S]*?)</TemplateWidget>""",
+    RegexOption.IGNORE_CASE
+)
+private val TW_ATTR_REGEX = Regex("""([a-zA-Z0-9_]+)="([^"]*)"""")
+
 fun parseMarkdownBlocks(rawText: String): List<MarkdownBlock> {
+    val widgetMap = mutableMapOf<String, MarkdownBlock.TemplateWidget>()
+    var widgetIdx = 0
+    val preprocessedText = if (rawText.contains("<TemplateWidget", ignoreCase = true)) {
+        TEMPLATE_WIDGET_REGEX.replace(rawText) { m ->
+            val attrsRaw = m.groupValues[1]
+            val payload = m.groupValues[2].trim()
+            val attrs = TW_ATTR_REGEX.findAll(attrsRaw).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+            val key = "__GEMINI_TEMPLATE_WIDGET_${widgetIdx++}__"
+            widgetMap[key] = MarkdownBlock.TemplateWidget(
+                templateName = attrs["templatename"].orEmpty(),
+                headerTitle = attrs["header_title"]?.takeIf { it.isNotBlank() },
+                jsonPayload = payload
+            )
+            "\n$key\n"
+        }
+    } else rawText
+
     val blocks = mutableListOf<MarkdownBlock>()
-    val lines = rawText.lines()
+    val lines = preprocessedText.lines()
     var inCodeBlock = false
     var codeLang = ""
     val codeLines = mutableListOf<String>()
@@ -666,6 +705,13 @@ fun parseMarkdownBlocks(rawText: String): List<MarkdownBlock> {
             }
         }
 
+        if (trimmed in widgetMap) {
+            flushParagraph()
+            blocks.add(widgetMap[trimmed]!!)
+            i++
+            continue
+        }
+
         if (trimmed.isEmpty()) {
             flushParagraph()
         } else {
@@ -775,13 +821,13 @@ fun parseInlineMarkdown(
                 }
             }
 
-            // Bold: **text** or __text__
+            // Bold: **text** or __text__ (supports nested inline code/links)
             if (text.startsWith("**", i)) {
                 val end = text.indexOf("**", i + 2)
                 if (end > i) {
                     val content = text.substring(i + 2, end)
                     pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    append(content)
+                    append(parseInlineMarkdown(content, primaryColor, codeBgColor, onSurfaceColor))
                     pop()
                     i = end + 2
                     continue
@@ -791,7 +837,7 @@ fun parseInlineMarkdown(
                 if (end > i) {
                     val content = text.substring(i + 2, end)
                     pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    append(content)
+                    append(parseInlineMarkdown(content, primaryColor, codeBgColor, onSurfaceColor))
                     pop()
                     i = end + 2
                     continue
@@ -804,7 +850,7 @@ fun parseInlineMarkdown(
                 if (end > i && (end + 1 >= len || text[end + 1] != '*')) {
                     val content = text.substring(i + 1, end)
                     pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    append(content)
+                    append(parseInlineMarkdown(content, primaryColor, codeBgColor, onSurfaceColor))
                     pop()
                     i = end + 1
                     continue

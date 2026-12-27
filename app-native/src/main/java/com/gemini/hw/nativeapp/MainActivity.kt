@@ -1214,7 +1214,8 @@ fun MainScreen(
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Surface(
                                                 onClick = {
-                                                    taskBrowserTarget = "https://gemini.google.com/app" to "Новая задача (Браузер)"
+                                                    val accIdx = com.gemini.hw.core.auth.AuthRepository.getInstance(context).getActiveAccountIndex()
+                                                    taskBrowserTarget = "https://gemini.google.com/u/$accIdx/app" to "Новая задача (Браузер)"
                                                 },
                                                 shape = RoundedCornerShape(20.dp),
                                                 color = Color.Transparent,
