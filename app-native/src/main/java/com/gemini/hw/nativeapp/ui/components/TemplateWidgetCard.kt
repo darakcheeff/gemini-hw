@@ -5,10 +5,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloseFullscreen
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -107,6 +115,14 @@ fun TemplateWidgetCard(
     }
 
     var selectedTab by remember(block.jsonPayload) { mutableIntStateOf(0) }
+    var isExpandedMatrix by remember(block.jsonPayload) { mutableStateOf(false) }
+    val tabListState = rememberLazyListState()
+
+    LaunchedEffect(selectedTab) {
+        if (tabCards.isNotEmpty() && selectedTab in tabCards.indices) {
+            tabListState.animateScrollToItem(selectedTab)
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -136,100 +152,240 @@ fun TemplateWidgetCard(
 
             if (tabCards.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
-                // Horizontal pill tabs (matching Brave's comparison_table)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    tabCards.forEachIndexed { idx, card ->
-                        val active = idx == selectedTab
-                        val tabBg = if (active) Color(0xFF1F3B73) else innerBg
-                        val tabBorder = if (active) Color(0xFF4C8DF6) else borderColor
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(tabBg)
-                                .border(1.dp, tabBorder, RoundedCornerShape(20.dp))
-                                .clickable { selectedTab = idx }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                if (!isExpandedMatrix) {
+                    // Tab bar with auto-scroll + pinned expand button (matching Brave's comparison_table)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LazyRow(
+                            state = tabListState,
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (active) {
-                                Box(
+                            itemsIndexed(tabCards) { idx, card ->
+                                val active = idx == selectedTab
+                                val tabBg = if (active) Color(0xFF1F3B73) else innerBg
+                                val tabBorder = if (active) Color(0xFF4C8DF6) else borderColor
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(badgeDotColor(card.badgeTone))
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(tabBg)
+                                        .border(1.dp, tabBorder, RoundedCornerShape(20.dp))
+                                        .clickable { selectedTab = idx }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    if (active) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(badgeDotColor(card.badgeTone))
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = card.title.ifBlank { "Вариант ${idx + 1}" },
+                                        fontSize = 13.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) Color(0xFFD2E3FC) else textColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Text(
-                                text = card.title.ifBlank { "Вариант ${idx + 1}" },
-                                fontSize = 13.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) Color(0xFFD2E3FC) else textColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(
+                            onClick = { isExpandedMatrix = true },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInFull,
+                                contentDescription = "Развернуть сравнение",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                val activeCard = tabCards.getOrElse(selectedTab) { tabCards.first() }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = innerBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, borderColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        if (activeCard.title.isNotBlank()) {
-                            Text(
-                                text = activeCard.title,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
-                                color = textColor
-                            )
-                        }
-                        if (!activeCard.badgeLabel.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val (bgCol, fgCol) = badgeColors(activeCard.badgeTone)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(bgCol)
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val activeCard = tabCards.getOrElse(selectedTab) { tabCards.first() }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = innerBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, borderColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            if (activeCard.title.isNotBlank()) {
                                 Text(
-                                    text = activeCard.badgeLabel,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = fgCol
+                                    text = activeCard.title,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    color = textColor
+                                )
+                            }
+                            if (!activeCard.badgeLabel.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val (bgCol, fgCol) = badgeColors(activeCard.badgeTone)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(bgCol)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = activeCard.badgeLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = fgCol
+                                    )
+                                }
+                            }
+                            if (activeCard.rows.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                WidgetKvRows(
+                                    rows = activeCard.rows,
+                                    primaryColor = primaryColor,
+                                    codeBgColor = codeBgColor,
+                                    textColor = textColor,
+                                    dividerColor = borderColor.copy(alpha = 0.5f)
+                                )
+                            }
+                            activeCard.paragraphs.forEach { p ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = parseInlineMarkdown(p, primaryColor, codeBgColor, textColor),
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    color = textColor
                                 )
                             }
                         }
-                        if (activeCard.rows.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            WidgetKvRows(
-                                rows = activeCard.rows,
-                                primaryColor = primaryColor,
-                                codeBgColor = codeBgColor,
-                                textColor = textColor,
-                                dividerColor = borderColor.copy(alpha = 0.5f)
+                    }
+                } else {
+                    // Expanded side-by-side matrix with fixed "Критерий" column (matching Brave's expanded view)
+                    val allKeys = remember(tabCards) {
+                        val keys = linkedSetOf<String>()
+                        tabCards.forEach { c -> c.rows.forEach { (k, _) -> if (k.isNotBlank()) keys.add(k) } }
+                        keys.toList()
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        IconButton(
+                            onClick = { isExpandedMatrix = false },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(innerBg)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloseFullscreen,
+                                contentDescription = "Свернуть сравнение",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        activeCard.paragraphs.forEach { p ->
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = parseInlineMarkdown(p, primaryColor, codeBgColor, textColor),
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                color = textColor
-                            )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        // Sticky left criteria column
+                        Column(modifier = Modifier.width(110.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .height(60.dp)
+                                    .fillMaxWidth()
+                                    .padding(end = 8.dp),
+                                contentAlignment = Alignment.BottomStart
+                            ) {
+                                Text(
+                                    text = "Критерий",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            HorizontalDivider(color = borderColor, thickness = 1.dp)
+                            allKeys.forEach { key ->
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = key,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                HorizontalDivider(color = borderColor.copy(alpha = 0.45f), thickness = 0.5.dp)
+                            }
+                        }
+
+                        // Horizontally scrollable item columns
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            tabCards.forEach { card ->
+                                val rowMap = remember(card) { card.rows.toMap() }
+                                Column(modifier = Modifier.width(150.dp)) {
+                                    Column(
+                                        modifier = Modifier
+                                            .height(60.dp)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp),
+                                        verticalArrangement = Arrangement.Bottom
+                                    ) {
+                                        Text(
+                                            text = card.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = textColor,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!card.badgeLabel.isNullOrBlank()) {
+                                            val (_, fgCol) = badgeColors(card.badgeTone)
+                                            Text(
+                                                text = card.badgeLabel,
+                                                fontSize = 11.sp,
+                                                color = fgCol,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = borderColor, thickness = 1.dp)
+                                    allKeys.forEach { key ->
+                                        Box(
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp, horizontal = 8.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            Text(
+                                                text = parseInlineMarkdown(rowMap[key] ?: "—", primaryColor, codeBgColor, textColor),
+                                                fontSize = 12.5.sp,
+                                                lineHeight = 16.sp,
+                                                color = textColor
+                                            )
+                                        }
+                                        HorizontalDivider(color = borderColor.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

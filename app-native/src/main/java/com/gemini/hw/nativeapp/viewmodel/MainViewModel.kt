@@ -1394,6 +1394,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val parentCtx = if (!prevModelMsg?.responseId.isNullOrBlank()) {
             "${prevModelMsg?.responseId}|${prevModelMsg?.choiceId.orEmpty()}"
         } else null
+        _isLoading.value = true
+        _loadingStage.value = null
         _messages.value = list.subList(0, userIndex + 1).toList()
         dispatchToGemini(userMsg.text, userMsg.attachments, parentMessageId = parentCtx)
     }

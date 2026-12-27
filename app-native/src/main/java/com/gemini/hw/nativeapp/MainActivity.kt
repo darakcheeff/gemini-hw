@@ -204,9 +204,12 @@ fun MainScreen(
         clearFocusSignal++
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+    LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.animateScrollToItem(total - 1, scrollOffset = Int.MAX_VALUE)
+            }
         }
     }
 
