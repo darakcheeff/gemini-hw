@@ -318,8 +318,19 @@ class WebViewGeminiBridge(
             try {
                 val obj = JSONObject(json)
                 val cid = obj.optString("cid", "")
-                if (cid.startsWith("c_")) {
+                if (cid.startsWith("c_") && resolvedConvoId.get() != cid) {
                     resolvedConvoId.set(cid)
+                    if (isTaskMode && !gotAnyContent.get()) {
+                        trySend(
+                            ChatMessage(
+                                id = messageId,
+                                conversationId = cid,
+                                role = MessageRole.MODEL,
+                                text = "",
+                                thoughts = null
+                            )
+                        )
+                    }
                 }
                 val text = obj.optString("text", "")
                 val thoughts = obj.optString("thoughts", "")
@@ -449,11 +460,19 @@ class WebViewGeminiBridge(
             })()
         """.trimIndent()
 
+        val firstTokenLimitMs = if (isTaskMode) 60_000L else FIRST_TOKEN_TIMEOUT_MS
         try {
             while (!completed.get() && (System.currentTimeMillis() - streamStart) < MAX_GENERATION_MS) {
                 evalJs(wv, pollScript)
-                if (!gotAnyContent.get() && (System.currentTimeMillis() - streamStart) > FIRST_TOKEN_TIMEOUT_MS) {
-                    throw IllegalStateException("WebView WebChannel produced no content within ${FIRST_TOKEN_TIMEOUT_MS}ms")
+                if (!gotAnyContent.get() && (System.currentTimeMillis() - streamStart) > firstTokenLimitMs) {
+                    com.gemini.hw.core.network.NetworkDebugLog.log(
+                        event = "WC_TIMEOUT",
+                        target = resolvedConvoId.get().ifBlank { "new" },
+                        durationMs = System.currentTimeMillis() - streamStart,
+                        note = "task=$isTaskMode",
+                        isError = true
+                    )
+                    throw IllegalStateException("WebView WebChannel produced no content within ${firstTokenLimitMs}ms")
                 }
                 if (gotAnyContent.get() && (System.currentTimeMillis() - lastChangeAt) > 25_000L) {
                     break

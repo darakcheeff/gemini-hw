@@ -548,8 +548,6 @@ fun MainScreen(
     LaunchedEffect(isLoggedIn) {
         if (!isLoggedIn) {
             loginLauncher.launch(Intent(context, LoginActivity::class.java))
-        } else {
-            viewModel.loadInitialData()
         }
     }
 

@@ -966,13 +966,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 var usedWebChannel = false
+                val sentAsTask = _isTaskMode.value
                 if (_useWebChannel.value && !_isCanvasMode.value && currentNotebookId == null && parentMessageId == null && readyAttachments.isEmpty()) {
                     try {
                         webViewBridge.sendMessageStream(
                             conversationId = convoId,
                             prompt = prompt,
                             modelId = modelId,
-                            isTaskMode = _isTaskMode.value
+                            isTaskMode = sentAsTask
                         ).collect { responseMsg ->
                             usedWebChannel = true
                             handleChunk(responseMsg)
@@ -980,12 +981,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        com.gemini.hw.core.network.NetworkDebugLog.log(
+                            event = "WC_ERR",
+                            target = effectiveConvoId ?: "new",
+                            note = "${e.javaClass.simpleName}: ${e.message}",
+                            isError = true
+                        )
                         android.util.Log.w("MainViewModel", "WebChannel bridge failed (${e.javaClass.simpleName}: ${e.message}), falling back to StreamGenerate", e)
-                        usedWebChannel = false
+                        if (!sentAsTask || effectiveConvoId.isNullOrBlank()) {
+                            usedWebChannel = false
+                        }
                     }
                 }
 
-                if (!usedWebChannel || lastResponseText.isBlank()) {
+                val skipFallbackForStartedTask = sentAsTask && !effectiveConvoId.isNullOrBlank() && effectiveConvoId!!.startsWith("c_")
+                if (!skipFallbackForStartedTask && (!usedWebChannel || lastResponseText.isBlank())) {
                     client.sendMessageStream(
                         conversationId = effectiveConvoId,
                         prompt = prompt,
