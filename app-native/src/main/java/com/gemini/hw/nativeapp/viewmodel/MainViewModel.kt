@@ -287,6 +287,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _lastRefreshConversationsMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val _lastSyncOnResumeMs = java.util.concurrent.atomic.AtomicLong(0L)
+
     init {
         loadInitialData()
         if (_useWebChannel.value && authRepository.hasValidSession()) {
@@ -361,9 +364,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _conversations.value = emptyList()
         loadInitialData()
     }
-
-    private val _lastRefreshConversationsMs = java.util.concurrent.atomic.AtomicLong(0L)
-    private val _lastSyncOnResumeMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     private fun startLiveTaskSyncLoop() {
         liveTaskSyncJob?.cancel()
