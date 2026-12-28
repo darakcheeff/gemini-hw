@@ -133,8 +133,8 @@ class HybridVoiceCaptureManager(
 
         try {
             val audioSources = listOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.MIC
             )
             var createdRecord: AudioRecord? = null

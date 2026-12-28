@@ -243,6 +243,8 @@ class AiStudioLiveClient(private val context: Context? = null) {
     private var onPlaybackActiveChanged: ((Boolean) -> Unit)? = null
     @Volatile
     private var isHeadsetConnectedNow: Boolean = false
+    @Volatile
+    private var savedVoiceCallVolume: Int = -1
 
     fun isHeadsetOutputActive(): Boolean = isHeadsetConnectedNow
 
@@ -554,13 +556,8 @@ class AiStudioLiveClient(private val context: Context? = null) {
                     }
 
                     if (sc.optBoolean("interrupted", false)) {
-                        // In speakerphone mode while audio is playing, ignore false echo interrupts
-                        if (isHeadsetConnectedNow || !isPlaybackActive.get()) {
-                            flushAudioTrack()
-                            onInterrupted()
-                        } else {
-                            Log.d(TAG, "Ignoring echo-induced interrupted signal during speaker playback")
-                        }
+                        flushAudioTrack()
+                        onInterrupted()
                     }
 
                     sc.optJSONObject("inputTranscription")?.optString("text", "")?.takeIf { it.isNotBlank() }?.let { t ->
@@ -738,80 +735,122 @@ class AiStudioLiveClient(private val context: Context? = null) {
         }
     }
 
-    private fun applyAutoAudioRouting(track: AudioTrack) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || context == null) return
-        try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val external = outputs.find {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_HEARING_AID ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                        (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
-            }
-            if (external != null) {
-                isHeadsetConnectedNow = true
-                track.preferredDevice = external
-                try { am.isSpeakerphoneOn = false } catch (_: Exception) {}
-                Log.i(TAG, "Auto-route output -> headset/BT: ${external.productName} (type=${external.type})")
-            } else {
-                isHeadsetConnectedNow = false
-                val speaker = outputs.find { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                if (speaker != null) {
-                    track.preferredDevice = speaker
-                }
-                try { am.isSpeakerphoneOn = true } catch (_: Exception) {}
-                Log.i(TAG, "Auto-route output -> speakerphone")
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Audio routing error: ${e.message}")
+    private fun findExternalOutputDevice(am: AudioManager): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return outputs.find {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
         }
+    }
+
+    private fun buildConfiguredAudioTrack(): AudioTrack {
+        val am = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val external = am?.let(::findExternalOutputDevice)
+        val useHeadset = external != null
+        isHeadsetConnectedNow = useHeadset
+
+        // Full-duplex hardware AEC on speakerphone requires MODE_IN_COMMUNICATION +
+        // USAGE_VOICE_COMMUNICATION + isSpeakerphoneOn=true (paired with AudioSource.VOICE_COMMUNICATION).
+        // In headphones/BT there is no acoustic echo, so use USAGE_MEDIA for best audio quality.
+        if (am != null) {
+            try {
+                if (useHeadset) {
+                    am.mode = AudioManager.MODE_NORMAL
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = false
+                } else {
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = true
+                    // Match STREAM_VOICE_CALL volume percentage to STREAM_MUSIC so speakerphone is equally loud
+                    val musicVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val musicMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val voiceVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                    val voiceMax = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(1)
+                    val targetVoiceVol = ((musicVol.toFloat() / musicMax) * voiceMax).toInt().coerceIn(1, voiceMax)
+                    if (voiceVol < targetVoiceVol) {
+                        if (savedVoiceCallVolume < 0) savedVoiceCallVolume = voiceVol
+                        am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVoiceVol, 0)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioManager mode/volume setup error: ${e.message}")
+            }
+        }
+
+        val minBuf = AudioTrack.getMinBufferSize(
+            OUTPUT_SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val usage = if (useHeadset) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(usage)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(OUTPUT_SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(maxOf(minBuf * 2, 16384))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am != null) {
+            try {
+                if (external != null) {
+                    track.preferredDevice = external
+                    Log.i(TAG, "Auto-route output -> headset/BT (USAGE_MEDIA): ${external.productName}")
+                } else {
+                    val speaker = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        .find { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    if (speaker != null) track.preferredDevice = speaker
+                    Log.i(TAG, "Auto-route output -> speakerphone (MODE_IN_COMMUNICATION + hardware AEC)")
+                }
+            } catch (_: Exception) {}
+        }
+        track.play()
+        return track
     }
 
     private fun initAudioTrack() {
         synchronized(audioLock) {
             releaseAudioTrack()
-            val minBuf = AudioTrack.getMinBufferSize(
-                OUTPUT_SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(OUTPUT_SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(maxOf(minBuf * 2, 16384))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-            applyAutoAudioRouting(track)
-            track.play()
-            audioTrack = track
+            audioTrack = buildConfiguredAudioTrack()
 
-            // Live hot-plug detection: switch between headphones and speakerphone automatically
+            // Live hot-plug detection: switch between headphones (USAGE_MEDIA) and speakerphone (AEC)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && context != null) {
                 try {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                     val cb = object : AudioDeviceCallback() {
-                        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                            synchronized(audioLock) { audioTrack?.let(::applyAutoAudioRouting) }
+                        private fun refreshIfRouteChanged() {
+                            if (am == null || !isPlaybackRunning.get()) return
+                            val nowHeadset = findExternalOutputDevice(am) != null
+                            if (nowHeadset != isHeadsetConnectedNow) {
+                                synchronized(audioLock) {
+                                    try {
+                                        audioTrack?.stop()
+                                        audioTrack?.release()
+                                    } catch (_: Exception) {}
+                                    audioTrack = buildConfiguredAudioTrack()
+                                }
+                            }
                         }
-                        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                            synchronized(audioLock) { audioTrack?.let(::applyAutoAudioRouting) }
-                        }
+                        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshIfRouteChanged()
+                        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshIfRouteChanged()
                     }
                     am?.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
                     audioDeviceCallback = cb
@@ -875,7 +914,13 @@ class AiStudioLiveClient(private val context: Context? = null) {
                 try {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                     audioDeviceCallback?.let { am?.unregisterAudioDeviceCallback(it) }
+                    @Suppress("DEPRECATION")
                     am?.isSpeakerphoneOn = false
+                    am?.mode = AudioManager.MODE_NORMAL
+                    if (savedVoiceCallVolume >= 0 && am != null) {
+                        am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, savedVoiceCallVolume, 0)
+                        savedVoiceCallVolume = -1
+                    }
                 } catch (_: Exception) {}
                 audioDeviceCallback = null
             }
