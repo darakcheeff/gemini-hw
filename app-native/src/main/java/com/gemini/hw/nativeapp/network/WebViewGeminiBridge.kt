@@ -2,8 +2,10 @@ package com.gemini.hw.nativeapp.network
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -11,6 +13,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.gemini.hw.core.model.Attachment
 import com.gemini.hw.core.model.ChatMessage
 import com.gemini.hw.core.model.MessageRole
 import com.gemini.hw.core.network.GeminiWebClient
@@ -178,7 +181,9 @@ class WebViewGeminiBridge(
         conversationId: String?,
         prompt: String,
         modelId: String? = null,
-        isTaskMode: Boolean = false
+        isTaskMode: Boolean = false,
+        attachments: List<Attachment> = emptyList(),
+        onStageUpdate: ((String?) -> Unit)? = null
     ): Flow<ChatMessage> = callbackFlow {
         val messageId = "m_" + System.currentTimeMillis()
         val accountIndex = geminiClient.getActiveAccountIndex()
@@ -250,6 +255,105 @@ class WebViewGeminiBridge(
             evalJs(wv, "String(document.querySelectorAll('model-response').length)")
         )
         val beforeMrCount = beforeMrCountRaw.toIntOrNull() ?: 0
+
+        // Attach local files directly into the WebView composer via JS DataTransfer + paste/drop
+        if (attachments.isNotEmpty()) {
+            val attachStart = System.currentTimeMillis()
+            // Clear any stale unsubmitted attachment chips first
+            evalJs(
+                wv,
+                """
+                (function(){
+                  var rm = document.querySelectorAll('button[aria-label*="Удалить"], button[aria-label*="Remove file"], button[aria-label*="Remove image"]');
+                  for (var i = 0; i < rm.length; i++) { try { rm[i].click(); } catch(e) {} }
+                  return 'CLEARED:' + rm.length;
+                })()
+                """.trimIndent()
+            )
+            var attachedOk = 0
+            attachments.forEachIndexed { idx, att ->
+                onStageUpdate?.invoke("Загрузка файла (${idx + 1}/${attachments.size})...")
+                val localUri = att.localUri ?: return@forEachIndexed
+                val bytes = try {
+                    val uri = Uri.parse(localUri)
+                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        java.io.File(uri.path!!).readBytes()
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed reading attachment ${att.name}: ${e.message}")
+                    null
+                }
+                if (bytes == null || bytes.isEmpty()) {
+                    throw IllegalStateException("Cannot read local attachment ${att.name}")
+                }
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val safeName = JSONObject.quote(att.name.ifBlank { "file_${idx + 1}" })
+                val safeMime = JSONObject.quote(att.mimeType.ifBlank { "application/octet-stream" })
+                val injectJs = """
+                    (function(){
+                      try {
+                        var bin = atob('$b64');
+                        var arr = new Uint8Array(bin.length);
+                        for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                        var file = new File([arr], $safeName, { type: $safeMime });
+                        var dt = new DataTransfer();
+                        dt.items.add(file);
+                        var ed = document.querySelector('rich-textarea div[contenteditable="true"], div[contenteditable="true"], textarea');
+                        if (!ed) return 'NO_EDITOR';
+                        ed.focus();
+                        var pasteEv = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+                        ed.dispatchEvent(pasteEv);
+                        return 'PASTED';
+                      } catch(e) {
+                        return 'ERR:' + e.message;
+                      }
+                    })()
+                """.trimIndent()
+                val res = unquoteJsString(evalJs(wv, injectJs))
+                if (res != "PASTED") {
+                    throw IllegalStateException("WebView attach failed for ${att.name}: $res")
+                }
+                attachedOk++
+                delay(250)
+            }
+
+            // Wait for Gemini's composer to finish uploading all attached files (send button enabled, no upload spinner)
+            val uploadWaitStart = System.currentTimeMillis()
+            while (System.currentTimeMillis() - uploadWaitStart < 25_000L) {
+                val upState = unquoteJsString(
+                    evalJs(
+                        wv,
+                        """
+                        (function(){
+                          var spinners = document.querySelectorAll('mat-progress-spinner, .upload-progress, [role="progressbar"]');
+                          var uploading = false;
+                          for (var i = 0; i < spinners.length; i++) {
+                            if (spinners[i].offsetParent !== null) { uploading = true; break; }
+                          }
+                          var previews = document.querySelectorAll('uploader-file-preview, file-preview, img.preview-image, [data-test-id*="file-preview"], .file-preview-container');
+                          return JSON.stringify({ uploading: uploading, previews: previews.length });
+                        })()
+                        """.trimIndent()
+                    )
+                )
+                val obj = try { JSONObject(upState) } catch (_: Exception) { null }
+                val uploading = obj?.optBoolean("uploading", false) ?: false
+                val previews = obj?.optInt("previews", 0) ?: 0
+                if (!uploading && (previews >= attachedOk || (System.currentTimeMillis() - uploadWaitStart) > 2500L)) {
+                    break
+                }
+                delay(250)
+            }
+            onStageUpdate?.invoke(null)
+            com.gemini.hw.core.network.NetworkDebugLog.log(
+                event = "WC_ATTACH",
+                target = if (rawCid.isNotBlank()) "c_$rawCid" else "new",
+                durationMs = System.currentTimeMillis() - attachStart,
+                note = "files=$attachedOk"
+            )
+        }
 
         val escapedPrompt = JSONObject.quote(prompt)
         val wantTaskJs = if (isTaskMode) "true" else "false"
