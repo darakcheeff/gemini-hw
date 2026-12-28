@@ -555,6 +555,7 @@ class AiStudioLiveClient(private val context: Context? = null) {
                     }
 
                     val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
+                    val hadOutputTranscript = !sc.optJSONObject("outputTranscription")?.optString("text", "").isNullOrBlank()
                     if (parts != null) {
                         for (i in 0 until parts.length()) {
                             val p = parts.optJSONObject(i) ?: continue
@@ -563,6 +564,13 @@ class AiStudioLiveClient(private val context: Context? = null) {
                             if (b64.isNotEmpty()) {
                                 val pcm = Base64.decode(b64, Base64.DEFAULT)
                                 writePcmAudio(pcm)
+                            }
+                            if (!hadOutputTranscript && !p.optBoolean("thought", false)) {
+                                val txt = p.optString("text", "")
+                                if (txt.isNotBlank()) {
+                                    modelBuf.append(txt)
+                                    onModelTranscript(modelBuf.toString().trim())
+                                }
                             }
                         }
                     }
@@ -684,9 +692,15 @@ class AiStudioLiveClient(private val context: Context? = null) {
     fun sendActivityEnd() {
         val ws = activeWs ?: return
         if (!isSetupComplete.get()) return
+        // With automaticActivityDetection enabled, Gemini 3.x / 4.x expects `audioStreamEnd: true`
+        // (manual `activityEnd` triggers 1007 when automaticActivityDetection is not disabled).
         val payload = JSONObject().put(
             "realtimeInput",
-            JSONObject().put("activityEnd", JSONObject())
+            if (isGemini3OrNewer(activeModelName)) {
+                JSONObject().put("audioStreamEnd", true)
+            } else {
+                JSONObject().put("activityEnd", JSONObject())
+            }
         ).toString()
         ws.send(payload)
     }
