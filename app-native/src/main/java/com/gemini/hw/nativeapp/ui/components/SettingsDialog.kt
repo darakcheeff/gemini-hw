@@ -1,6 +1,7 @@
 package com.gemini.hw.nativeapp.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -335,10 +336,12 @@ fun SettingsDialog(
                         )
                         if (discoveredSttModels.isNotEmpty()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                discoveredSttModels.take(3).forEach { m ->
+                                discoveredSttModels.forEach { m ->
                                     val short = m.removePrefix("models/")
                                     FilterChip(
                                         selected = sttModelDraft == m,
@@ -346,7 +349,7 @@ fun SettingsDialog(
                                             sttModelDraft = m
                                             onAiStudioSttModelChanged(m)
                                         },
-                                        label = { Text(short.take(22), fontSize = 11.sp, maxLines = 1) }
+                                        label = { Text(short, fontSize = 11.sp, maxLines = 1) }
                                     )
                                 }
                             }
@@ -364,10 +367,12 @@ fun SettingsDialog(
                         )
                         if (discoveredLiveModels.isNotEmpty()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                discoveredLiveModels.take(3).forEach { m ->
+                                discoveredLiveModels.forEach { m ->
                                     val short = m.removePrefix("models/")
                                     FilterChip(
                                         selected = liveModelDraft == m,
@@ -375,7 +380,7 @@ fun SettingsDialog(
                                             liveModelDraft = m
                                             onAiStudioLiveModelChanged(m)
                                         },
-                                        label = { Text(short.take(22), fontSize = 11.sp, maxLines = 1) }
+                                        label = { Text(short, fontSize = 11.sp, maxLines = 1) }
                                     )
                                 }
                             }

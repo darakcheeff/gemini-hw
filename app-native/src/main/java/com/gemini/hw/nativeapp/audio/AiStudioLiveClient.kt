@@ -1,8 +1,15 @@
 package com.gemini.hw.nativeapp.audio
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import com.gemini.hw.core.network.NetworkDebugLog
@@ -30,18 +37,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    playback via AudioTrack, native server-side `interrupted` barge-in, optional 1 FPS camera frames,
  *    and live user & model transcripts so the caller can save every turn into the chat history).
  */
-class AiStudioLiveClient {
+class AiStudioLiveClient(private val context: Context? = null) {
     companion object {
         private const val TAG = "AiStudioLive"
         private const val WS_BASE =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent"
-        private const val MODELS_URL =
+        private const val MODELS_URL_BETA =
             "https://generativelanguage.googleapis.com/v1beta/models"
+        private const val MODELS_URL_ALPHA =
+            "https://generativelanguage.googleapis.com/v1alpha/models"
         private const val OUTPUT_SAMPLE_RATE = 24000
 
         /**
-         * Discovers all bidiGenerateContent-capable models available for the given AI Studio API key,
-         * prioritizing newest Gemini 4 / 3.8 / 3.5 / 2.5 models.
+         * Discovers ALL bidiGenerateContent-capable models available for the given AI Studio API key
+         * across both v1alpha and v1beta with full pagination (pageSize=1000 + nextPageToken),
+         * prioritizing newest Gemini 4 / 3.8 / 3.5 / 3.1 / 3.0 / 2.5 models.
          */
         suspend fun discoverBidiModels(apiKey: String): Result<Pair<List<String>, List<String>>> =
             withContext(Dispatchers.IO) {
@@ -52,68 +62,110 @@ class AiStudioLiveClient {
                         .connectTimeout(15, TimeUnit.SECONDS)
                         .readTimeout(20, TimeUnit.SECONDS)
                         .build()
-                    val req = Request.Builder().url("$MODELS_URL?key=${apiKey.trim()}").get().build()
-                    http.newCall(req).execute().use { resp ->
-                        val body = resp.body?.string().orEmpty()
-                        NetworkDebugLog.log(
-                            event = "AISTUDIO_MODELS",
-                            target = "v1beta/models",
-                            ttfbMs = System.currentTimeMillis() - t0,
-                            code = resp.code,
-                            isError = !resp.isSuccessful
-                        )
-                        if (!resp.isSuccessful) {
-                            return@withContext Result.failure(IllegalStateException("HTTP ${resp.code}: ${body.take(120)}"))
-                        }
-                        val root = JSONObject(body)
-                        val arr = root.optJSONArray("models") ?: JSONArray()
-                        val bidi = mutableListOf<String>()
-                        for (i in 0 until arr.length()) {
-                            val m = arr.optJSONObject(i) ?: continue
-                            val name = m.optString("name", "")
-                            val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
-                            var supportsBidi = false
-                            for (j in 0 until methods.length()) {
-                                if (methods.optString(j).contains("bidi", ignoreCase = true)) {
-                                    supportsBidi = true
-                                    break
+                    val key = apiKey.trim()
+                    val bidiSet = LinkedHashSet<String>()
+                    var lastErr: String? = null
+                    var anySuccess = false
+
+                    suspend fun fetchAllPages(baseUrl: String, label: String) {
+                        var pageToken: String? = null
+                        var pages = 0
+                        while (pages < 10) {
+                            pages++
+                            val url = buildString {
+                                append(baseUrl)
+                                append("?pageSize=1000&key=")
+                                append(key)
+                                if (!pageToken.isNullOrBlank()) {
+                                    append("&pageToken=")
+                                    append(java.net.URLEncoder.encode(pageToken, "UTF-8"))
                                 }
                             }
-                            if (supportsBidi && name.isNotBlank() && !name.contains("transcribe", ignoreCase = true)) {
-                                bidi.add(name)
+                            val req = Request.Builder().url(url).get().build()
+                            http.newCall(req).execute().use { resp ->
+                                val body = resp.body?.string().orEmpty()
+                                NetworkDebugLog.log(
+                                    event = "AISTUDIO_MODELS",
+                                    target = "$label (p$pages)",
+                                    ttfbMs = System.currentTimeMillis() - t0,
+                                    code = resp.code,
+                                    isError = !resp.isSuccessful
+                                )
+                                if (!resp.isSuccessful) {
+                                    lastErr = "HTTP ${resp.code}: ${body.take(120)}"
+                                    return
+                                }
+                                anySuccess = true
+                                val root = JSONObject(body)
+                                val arr = root.optJSONArray("models") ?: JSONArray()
+                                for (i in 0 until arr.length()) {
+                                    val m = arr.optJSONObject(i) ?: continue
+                                    val name = m.optString("name", "")
+                                    val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
+                                    var supportsBidi = false
+                                    for (j in 0 until methods.length()) {
+                                        if (methods.optString(j).contains("bidi", ignoreCase = true)) {
+                                            supportsBidi = true
+                                            break
+                                        }
+                                    }
+                                    if (supportsBidi && name.isNotBlank() && !name.contains("transcribe", ignoreCase = true)) {
+                                        bidiSet.add(name)
+                                    }
+                                }
+                                pageToken = root.optString("nextPageToken", "").takeIf { it.isNotBlank() }
+                                if (pageToken == null) return
                             }
                         }
-
-                        fun versionScore(m: String): Int = when {
-                            m.contains("gemini-4") -> 400
-                            m.contains("gemini-3.8") -> 380
-                            m.contains("gemini-3.5") -> 350
-                            m.contains("gemini-3") -> 300
-                            m.contains("gemini-2.5") -> 250
-                            else -> 100
-                        } + (if (m.contains("latest")) 10 else 0)
-
-                        val translateModels = bidi
-                            .filter { it.contains("translate", ignoreCase = true) }
-                            .sortedByDescending(::versionScore)
-                            .ifEmpty {
-                                listOf(
-                                    "models/gemini-3.5-live-translate-preview",
-                                    "models/gemini-2.5-flash-native-audio-latest"
-                                )
-                            }
-                        val liveModels = bidi
-                            .filter { !it.contains("translate", ignoreCase = true) }
-                            .sortedByDescending(::versionScore)
-                            .ifEmpty {
-                                listOf(
-                                    "models/gemini-2.5-flash-native-audio-latest",
-                                    "models/gemini-2.5-flash-native-audio-preview-12-2025",
-                                    "models/gemini-2.0-flash-exp"
-                                )
-                            }
-                        Result.success(translateModels to liveModels)
                     }
+
+                    fetchAllPages(MODELS_URL_ALPHA, "v1alpha/models")
+                    fetchAllPages(MODELS_URL_BETA, "v1beta/models")
+
+                    if (!anySuccess) {
+                        return@withContext Result.failure(IllegalStateException(lastErr ?: "Не удалось загрузить модели"))
+                    }
+
+                    val bidi = bidiSet.toList()
+                    NetworkDebugLog.log(
+                        event = "AISTUDIO_MODELS",
+                        target = "bidi_total=${bidi.size}",
+                        ttfbMs = System.currentTimeMillis() - t0,
+                        note = bidi.joinToString(",") { it.removePrefix("models/") }.take(180)
+                    )
+
+                    fun versionScore(m: String): Int {
+                        val lower = m.lowercase()
+                        val verMatch = Regex("gemini-(\\d+)(?:\\.(\\d+))?").find(lower)
+                        val major = verMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                        val minor = verMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                        var score = major * 1000 + minor * 100
+                        if (lower.contains("latest")) score += 30
+                        if (lower.contains("native-audio")) score += 20
+                        if (lower.contains("live")) score += 10
+                        return score
+                    }
+
+                    val translateModels = bidi
+                        .filter { it.contains("translate", ignoreCase = true) }
+                        .sortedByDescending(::versionScore)
+                        .ifEmpty {
+                            listOf(
+                                "models/gemini-3.5-live-translate-preview",
+                                "models/gemini-2.5-flash-native-audio-latest"
+                            )
+                        }
+                    val liveModels = bidi
+                        .filter { !it.contains("translate", ignoreCase = true) }
+                        .sortedByDescending(::versionScore)
+                        .ifEmpty {
+                            listOf(
+                                "models/gemini-2.5-flash-native-audio-latest",
+                                "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                                "models/gemini-2.0-flash-exp"
+                            )
+                        }
+                    Result.success(translateModels to liveModels)
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
@@ -160,6 +212,7 @@ class AiStudioLiveClient {
     private val isClosedManually = AtomicBoolean(false)
 
     private var audioTrack: AudioTrack? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private val audioLock = Any()
 
     /**
@@ -596,6 +649,38 @@ class AiStudioLiveClient {
         }
     }
 
+    private fun applyAutoAudioRouting(track: AudioTrack) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || context == null) return
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val external = outputs.find {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+            }
+            if (external != null) {
+                track.preferredDevice = external
+                try { am.isSpeakerphoneOn = false } catch (_: Exception) {}
+                Log.i(TAG, "Auto-route output -> headset/BT: ${external.productName} (type=${external.type})")
+            } else {
+                val speaker = outputs.find { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speaker != null) {
+                    track.preferredDevice = speaker
+                }
+                try { am.isSpeakerphoneOn = true } catch (_: Exception) {}
+                Log.i(TAG, "Auto-route output -> speakerphone")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio routing error: ${e.message}")
+        }
+    }
+
     private fun initAudioTrack() {
         synchronized(audioLock) {
             releaseAudioTrack()
@@ -604,10 +689,10 @@ class AiStudioLiveClient {
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            audioTrack = AudioTrack.Builder()
+            val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -618,9 +703,29 @@ class AiStudioLiveClient {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(maxOf(minBuf * 2, 8192))
+                .setBufferSizeInBytes(maxOf(minBuf * 2, 16384))
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .build().apply { play() }
+                .build()
+            applyAutoAudioRouting(track)
+            track.play()
+            audioTrack = track
+
+            // Live hot-plug detection: switch between headphones and speakerphone automatically
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && context != null) {
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val cb = object : AudioDeviceCallback() {
+                        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                            synchronized(audioLock) { audioTrack?.let(::applyAutoAudioRouting) }
+                        }
+                        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                            synchronized(audioLock) { audioTrack?.let(::applyAutoAudioRouting) }
+                        }
+                    }
+                    am?.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
+                    audioDeviceCallback = cb
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -634,6 +739,14 @@ class AiStudioLiveClient {
 
     private fun releaseAudioTrack() {
         synchronized(audioLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && context != null) {
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    audioDeviceCallback?.let { am?.unregisterAudioDeviceCallback(it) }
+                    am?.isSpeakerphoneOn = false
+                } catch (_: Exception) {}
+                audioDeviceCallback = null
+            }
             try {
                 audioTrack?.stop()
                 audioTrack?.release()

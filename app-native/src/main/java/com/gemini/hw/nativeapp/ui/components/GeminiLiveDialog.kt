@@ -103,7 +103,7 @@ fun GeminiLiveDialog(
     }
     val debugTelemetry by captureManager.debugTelemetry.collectAsState()
     val s3Client = remember { viewModel.createS3StreamingClient() }
-    val aiStudioClient = remember { com.gemini.hw.nativeapp.audio.AiStudioLiveClient() }
+    val aiStudioClient = remember { com.gemini.hw.nativeapp.audio.AiStudioLiveClient(context.applicationContext) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val idlePulse by infiniteTransition.animateFloat(
