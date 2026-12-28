@@ -23,6 +23,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -233,6 +234,17 @@ class AiStudioLiveClient(private val context: Context? = null) {
     private var audioTrack: AudioTrack? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private val audioLock = Any()
+    private val pcmQueue = ConcurrentLinkedQueue<ByteArray>()
+    private val isPlaybackRunning = AtomicBoolean(false)
+    private val isPlaybackActive = AtomicBoolean(false)
+    @Volatile
+    private var playbackThread: Thread? = null
+    @Volatile
+    private var onPlaybackActiveChanged: ((Boolean) -> Unit)? = null
+    @Volatile
+    private var isHeadsetConnectedNow: Boolean = false
+
+    fun isHeadsetOutputActive(): Boolean = isHeadsetConnectedNow
 
     /**
      * Real-time STT session using `gemini-*-live-translate-*` (or any bidi model).
@@ -418,6 +430,7 @@ class AiStudioLiveClient(private val context: Context? = null) {
         onConnected: (activeModel: String) -> Unit,
         onUserTranscript: (String) -> Unit,
         onModelTranscript: (String) -> Unit,
+        onPlaybackChanged: (isPlaying: Boolean) -> Unit = {},
         onInterrupted: () -> Unit,
         onTurnComplete: (userText: String, modelText: String) -> Unit,
         onError: (String) -> Unit
@@ -428,6 +441,7 @@ class AiStudioLiveClient(private val context: Context? = null) {
         }
         stopSession()
         isClosedManually.set(false)
+        onPlaybackActiveChanged = onPlaybackChanged
         initAudioTrack()
 
         val sysPrompt = buildString {
@@ -540,8 +554,13 @@ class AiStudioLiveClient(private val context: Context? = null) {
                     }
 
                     if (sc.optBoolean("interrupted", false)) {
-                        flushAudioTrack()
-                        onInterrupted()
+                        // In speakerphone mode while audio is playing, ignore false echo interrupts
+                        if (isHeadsetConnectedNow || !isPlaybackActive.get()) {
+                            flushAudioTrack()
+                            onInterrupted()
+                        } else {
+                            Log.d(TAG, "Ignoring echo-induced interrupted signal during speaker playback")
+                        }
                     }
 
                     sc.optJSONObject("inputTranscription")?.optString("text", "")?.takeIf { it.isNotBlank() }?.let { t ->
@@ -706,12 +725,16 @@ class AiStudioLiveClient(private val context: Context? = null) {
     }
 
     fun flushAudioTrack() {
+        pcmQueue.clear()
         synchronized(audioLock) {
             try {
                 audioTrack?.pause()
                 audioTrack?.flush()
                 audioTrack?.play()
             } catch (_: Exception) {}
+        }
+        if (isPlaybackActive.compareAndSet(true, false)) {
+            onPlaybackActiveChanged?.invoke(false)
         }
     }
 
@@ -731,10 +754,12 @@ class AiStudioLiveClient(private val context: Context? = null) {
                         (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
             }
             if (external != null) {
+                isHeadsetConnectedNow = true
                 track.preferredDevice = external
                 try { am.isSpeakerphoneOn = false } catch (_: Exception) {}
                 Log.i(TAG, "Auto-route output -> headset/BT: ${external.productName} (type=${external.type})")
             } else {
+                isHeadsetConnectedNow = false
                 val speaker = outputs.find { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 if (speaker != null) {
                     track.preferredDevice = speaker
@@ -792,18 +817,59 @@ class AiStudioLiveClient(private val context: Context? = null) {
                     audioDeviceCallback = cb
                 } catch (_: Exception) {}
             }
+
+            // Non-blocking playback thread (modeled on liveTranslate AudioPlaybackManager)
+            // Tracks active playback accurately so caller can duck mic on speakerphone to prevent echo
+            isPlaybackRunning.set(true)
+            playbackThread = Thread({
+                var idleTicks = 0
+                while (isPlaybackRunning.get()) {
+                    val chunk = pcmQueue.poll()
+                    if (chunk != null) {
+                        idleTicks = 0
+                        if (isPlaybackActive.compareAndSet(false, true)) {
+                            onPlaybackActiveChanged?.invoke(true)
+                        }
+                        synchronized(audioLock) {
+                            try {
+                                audioTrack?.write(chunk, 0, chunk.size)
+                            } catch (_: Exception) {}
+                        }
+                    } else {
+                        if (isPlaybackActive.get()) {
+                            idleTicks++
+                            // Wait ~260ms after last chunk so hardware buffer drains cleanly
+                            if (idleTicks >= 13) {
+                                if (isPlaybackActive.compareAndSet(true, false)) {
+                                    onPlaybackActiveChanged?.invoke(false)
+                                }
+                                idleTicks = 0
+                            }
+                        }
+                        try { Thread.sleep(20) } catch (_: InterruptedException) { break }
+                    }
+                }
+            }, "AiStudioLiveAudio").apply {
+                priority = Thread.MAX_PRIORITY
+                start()
+            }
         }
     }
 
     private fun writePcmAudio(pcm: ByteArray) {
-        synchronized(audioLock) {
-            try {
-                audioTrack?.write(pcm, 0, pcm.size)
-            } catch (_: Exception) {}
+        if (isPlaybackRunning.get()) {
+            pcmQueue.offer(pcm)
         }
     }
 
     private fun releaseAudioTrack() {
+        isPlaybackRunning.set(false)
+        pcmQueue.clear()
+        try { playbackThread?.interrupt() } catch (_: Exception) {}
+        playbackThread = null
+        if (isPlaybackActive.compareAndSet(true, false)) {
+            onPlaybackActiveChanged?.invoke(false)
+        }
         synchronized(audioLock) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && context != null) {
                 try {

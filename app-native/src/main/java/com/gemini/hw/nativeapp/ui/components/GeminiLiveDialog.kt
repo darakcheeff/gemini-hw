@@ -277,6 +277,12 @@ fun GeminiLiveDialog(
                 liveState = LiveState.SPEAKING
                 geminiResponseText = mText
             },
+            onPlaybackChanged = { isPlaying ->
+                // Exact liveTranslate pattern: duck mic during speakerphone playback (prevents echo),
+                // keep full-duplex when headphones/BT are connected!
+                val shouldDuck = isMuted || (isPlaying && !aiStudioClient.isHeadsetOutputActive())
+                captureManager.setDucking(shouldDuck)
+            },
             onInterrupted = {
                 liveState = LiveState.LISTENING
                 userSubtitle = "Слушаю вас..."
@@ -1082,6 +1088,7 @@ fun GeminiLiveDialog(
                                 } else if (liveState == LiveState.SPEAKING) {
                                     if (useDirectAiStudio) {
                                         aiStudioClient.flushAudioTrack()
+                                        captureManager.setDucking(isMuted)
                                         liveState = LiveState.LISTENING
                                         userSubtitle = "Слушаю вас..."
                                     } else {
