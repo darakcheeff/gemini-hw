@@ -92,7 +92,7 @@ fun GeminiLiveDialog(
     val captureManager = remember(vadPauseMs, voiceDebugEnabled, liveAutoDetect) {
         HybridVoiceCaptureManager(
             context = context,
-            pauseSilenceChunks = if (liveAutoDetect) (maxOf(vadPauseMs, 1600) / 100).coerceIn(12, 30) else Int.MAX_VALUE,
+            pauseSilenceChunks = if (liveAutoDetect) (maxOf(vadPauseMs, 1100) / 100).coerceIn(10, 25) else Int.MAX_VALUE,
             debugEnabled = voiceDebugEnabled
         )
     }
@@ -258,20 +258,23 @@ fun GeminiLiveDialog(
                 return@LaunchedEffect
             }
 
-            // Stream 16 kHz PCM chunks straight into Google S3 WebChannel
+            // Stream 16 kHz PCM chunks straight into Google S3 WebChannel until VAD/manual flush
+            var s3Flushed = false
             val streamJob = launch {
                 captureManager.audioChunkFlow.collect { pcm ->
-                    if (liveState == LiveState.LISTENING) {
+                    if (liveState == LiveState.LISTENING && !s3Flushed) {
                         s3Client.sendPcmChunk(pcm)
                     }
                 }
             }
-            // Local VAD safety net: if user finishes speaking and S3 hasn't closed yet, flush S3
+            // Local VAD end-of-speech: stop feeding silent PCM and immediately flush S3
             val vadFlushJob = launch {
                 captureManager.completedPhraseWavFlow.collect { wav ->
                     wav.delete()
-                    if (liveState == LiveState.LISTENING) {
+                    if (liveState == LiveState.LISTENING && liveAutoDetect && !s3Flushed) {
+                        s3Flushed = true
                         s3Client.finishAudioInput()
+                        userSubtitle = "Распознавание..."
                     }
                 }
             }

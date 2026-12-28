@@ -1394,22 +1394,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var fullResponse = ""
         var modelRespId: String? = null
         var modelChoiceId: String? = null
-        client.sendMessageStream(
-            conversationId = _currentConversationId.value,
-            prompt = cleanText,
-            modelId = _selectedModel.value?.id ?: GeminiModel.MODEL_FLASH_3_8.id,
-            attachments = attachments,
-            notebookId = _currentNotebook.value?.id,
-            thinkingLevel = _thinkingLevel.value
-        ).collect { chunk ->
-            if (chunk.conversationId.startsWith("c_") && _currentConversationId.value != chunk.conversationId) {
-                _currentConversationId.value = chunk.conversationId
+        // Always use fast Flash model for low-latency Live voice dialogue (avoid slow reasoning models like Neon)
+        val liveModelId = GeminiModel.MODEL_FLASH_3_8.id
+        var usedWebChannel = false
+        if (_useWebChannel.value && attachments.isEmpty() && _currentNotebook.value == null) {
+            try {
+                webViewBridge.sendMessageStream(
+                    conversationId = _currentConversationId.value,
+                    prompt = cleanText,
+                    modelId = liveModelId,
+                    isTaskMode = false
+                ).collect { chunk ->
+                    usedWebChannel = true
+                    if (chunk.conversationId.startsWith("c_") && _currentConversationId.value != chunk.conversationId) {
+                        _currentConversationId.value = chunk.conversationId
+                    }
+                    if (chunk.text.isNotBlank()) {
+                        fullResponse = chunk.text
+                        onStreamingChunk(fullResponse)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                usedWebChannel = false
             }
-            if (!chunk.responseId.isNullOrBlank()) modelRespId = chunk.responseId
-            if (!chunk.choiceId.isNullOrBlank()) modelChoiceId = chunk.choiceId
-            if (chunk.text.isNotBlank()) {
-                fullResponse = chunk.text
-                onStreamingChunk(fullResponse)
+        }
+        if (!usedWebChannel || fullResponse.isBlank()) {
+            client.sendMessageStream(
+                conversationId = _currentConversationId.value,
+                prompt = cleanText,
+                modelId = liveModelId,
+                attachments = attachments,
+                notebookId = _currentNotebook.value?.id,
+                thinkingLevel = "Быстро"
+            ).collect { chunk ->
+                if (chunk.conversationId.startsWith("c_") && _currentConversationId.value != chunk.conversationId) {
+                    _currentConversationId.value = chunk.conversationId
+                }
+                if (!chunk.responseId.isNullOrBlank()) modelRespId = chunk.responseId
+                if (!chunk.choiceId.isNullOrBlank()) modelChoiceId = chunk.choiceId
+                if (chunk.text.isNotBlank()) {
+                    fullResponse = chunk.text
+                    onStreamingChunk(fullResponse)
+                }
             }
         }
 
