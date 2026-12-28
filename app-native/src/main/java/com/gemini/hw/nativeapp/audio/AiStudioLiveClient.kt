@@ -222,9 +222,13 @@ class AiStudioLiveClient(private val context: Context? = null) {
 
     @Volatile
     private var activeWs: WebSocket? = null
+    @Volatile
+    private var activeModelName: String = ""
     private val isConnected = AtomicBoolean(false)
     private val isSetupComplete = AtomicBoolean(false)
     private val isClosedManually = AtomicBoolean(false)
+    private val loggedFirstTx = AtomicBoolean(false)
+    private val loggedFirstRx = AtomicBoolean(false)
 
     private var audioTrack: AudioTrack? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
@@ -277,6 +281,9 @@ class AiStudioLiveClient(private val context: Context? = null) {
         val transcriptBuf = StringBuilder()
         isConnected.set(false)
         isSetupComplete.set(false)
+        loggedFirstTx.set(false)
+        loggedFirstRx.set(false)
+        activeModelName = normalizedModel
 
         val req = Request.Builder()
             .url("$WS_BASE?key=$apiKey")
@@ -334,6 +341,9 @@ class AiStudioLiveClient(private val context: Context? = null) {
                         return
                     }
                     val sc = obj.optJSONObject("serverContent") ?: return
+                    if (loggedFirstRx.compareAndSet(false, true)) {
+                        NetworkDebugLog.log("AISTUDIO_RX_FIRST", normalizedModel, note = raw.take(120))
+                    }
                     val inText = sc.optJSONObject("inputTranscription")?.optString("text", "").orEmpty()
                     val outText = sc.optJSONObject("outputTranscription")?.optString("text", "").orEmpty()
                     val piece = inText.ifBlank { outText }
@@ -467,6 +477,9 @@ class AiStudioLiveClient(private val context: Context? = null) {
         val modelBuf = StringBuilder()
         isConnected.set(false)
         isSetupComplete.set(false)
+        loggedFirstTx.set(false)
+        loggedFirstRx.set(false)
+        activeModelName = normalizedModel
         onStatus("Подключение к $shortName...")
 
         val req = Request.Builder()
@@ -522,6 +535,9 @@ class AiStudioLiveClient(private val context: Context? = null) {
                         return
                     }
                     val sc = obj.optJSONObject("serverContent") ?: return
+                    if (loggedFirstRx.compareAndSet(false, true)) {
+                        NetworkDebugLog.log("AISTUDIO_RX_FIRST", normalizedModel, note = raw.take(120))
+                    }
 
                     if (sc.optBoolean("interrupted", false)) {
                         flushAudioTrack()
@@ -624,18 +640,26 @@ class AiStudioLiveClient(private val context: Context? = null) {
         if (!isSetupComplete.get()) return
         if (ws.queueSize() > 24 * 1024) return
         val b64 = Base64.encodeToString(pcm16k, Base64.NO_WRAP)
+        val blob = JSONObject()
+            .put("mimeType", "audio/pcm;rate=16000")
+            .put("data", b64)
+        // Gemini 3.x / 4.x Live API uses `realtimeInput.audio` (mediaChunks is deprecated & ignored on 3.1+/4.x)
         val payload = JSONObject().put(
             "realtimeInput",
-            JSONObject().put(
-                "mediaChunks",
-                JSONArray().put(
-                    JSONObject()
-                        .put("mimeType", "audio/pcm;rate=16000")
-                        .put("data", b64)
-                )
-            )
+            if (isGemini3OrNewer(activeModelName)) {
+                JSONObject().put("audio", blob)
+            } else {
+                JSONObject().put("mediaChunks", JSONArray().put(blob))
+            }
         ).toString()
         ws.send(payload)
+        if (loggedFirstTx.compareAndSet(false, true)) {
+            NetworkDebugLog.log(
+                "AISTUDIO_TX_FIRST",
+                activeModelName,
+                note = if (isGemini3OrNewer(activeModelName)) "audio (${pcm16k.size}B)" else "mediaChunks (${pcm16k.size}B)"
+            )
+        }
     }
 
     fun sendVideoFrame(jpegBytes: ByteArray) {
@@ -643,16 +667,16 @@ class AiStudioLiveClient(private val context: Context? = null) {
         if (!isSetupComplete.get()) return
         if (ws.queueSize() > 64 * 1024) return
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        val blob = JSONObject()
+            .put("mimeType", "image/jpeg")
+            .put("data", b64)
         val payload = JSONObject().put(
             "realtimeInput",
-            JSONObject().put(
-                "mediaChunks",
-                JSONArray().put(
-                    JSONObject()
-                        .put("mimeType", "image/jpeg")
-                        .put("data", b64)
-                )
-            )
+            if (isGemini3OrNewer(activeModelName)) {
+                JSONObject().put("video", blob)
+            } else {
+                JSONObject().put("mediaChunks", JSONArray().put(blob))
+            }
         ).toString()
         ws.send(payload)
     }
