@@ -217,84 +217,131 @@ fun GeminiLiveDialog(
         }
     }
 
-    // Start/restart listening cycle whenever liveState == LISTENING or mode changes
-    LaunchedEffect(liveState, activeMode, listenCycleKey) {
-        if (liveState != LiveState.LISTENING) return@LaunchedEffect
+    // Dedicated long-lived session for Direct Audio-to-Audio AI Studio Live
+    // (must NOT be tied to liveState, otherwise LISTENING -> SPEAKING kills the WebSocket!)
+    LaunchedEffect(useDirectAiStudio, aiStudioApiKey, aiStudioLiveModel) {
+        if (!useDirectAiStudio) return@LaunchedEffect
 
         if (!captureManager.isActiveCapture) {
             captureManager.startCapture { err ->
                 userSubtitle = err
             }
         }
-        captureManager.setDucking(false)
+        captureManager.setDucking(isMuted)
 
-        // Collect live RMS amplitude for orb animation
-        // Hands-free voice barge-in: if user speaks loudly while Gemini is speaking, interrupt immediately
-        val bargeInJob = launch {
-            captureManager.bargeInFlow.collect {
-                if (liveState == LiveState.SPEAKING && !isMuted) {
-                    ttsManager.stop()
-                    resumeListening("Слушаю вас...")
+        val rmsJob = launch {
+            captureManager.waveformRmsFlow.collect { amp ->
+                currentAmplitude = amp
+            }
+        }
+        // Drain local VAD wav emissions so no orphan temp files accumulate during Direct Live
+        val wavDrainJob = launch {
+            captureManager.completedPhraseWavFlow.collect { wav ->
+                wav.delete()
+            }
+        }
+        // Continuous ~1 FPS video frames into BidiGenerateContent when camera is ON
+        val videoStreamJob = launch {
+            while (true) {
+                delay(1200)
+                if (isCameraEnabled) {
+                    val frameFile = cameraController.captureFrameFile(context)
+                    if (frameFile != null) {
+                        try {
+                            aiStudioClient.sendVideoFrame(frameFile.readBytes())
+                        } catch (_: Exception) {}
+                        frameFile.delete()
+                    }
                 }
             }
         }
+
+        val ctxSummary = viewModel.messages.value.takeLast(6).joinToString("\n") { m ->
+            "${if (m.role == com.gemini.hw.core.model.MessageRole.USER) "Пользователь" else "Gemini"}: ${m.text.take(300)}"
+        }
+        val started = aiStudioClient.startDirectLiveSession(
+            apiKey = aiStudioApiKey,
+            modelName = aiStudioLiveModel,
+            contextSummary = ctxSummary,
+            onStatus = { st ->
+                userSubtitle = st
+            },
+            onConnected = { activeModel ->
+                val shortName = activeModel.substringAfter("models/")
+                userSubtitle = "Live подключён ($shortName) • Говорите..."
+            },
+            onUserTranscript = { uText ->
+                userSubtitle = uText
+            },
+            onModelTranscript = { mText ->
+                liveState = LiveState.SPEAKING
+                geminiResponseText = mText
+            },
+            onInterrupted = {
+                liveState = LiveState.LISTENING
+                userSubtitle = "Слушаю вас..."
+            },
+            onTurnComplete = { uText, mText ->
+                viewModel.appendDirectLiveTurn(uText, mText)
+                liveState = LiveState.LISTENING
+            },
+            onError = { err ->
+                userSubtitle = "AI Studio Live ошибка: $err"
+            }
+        )
+        if (!started) {
+            rmsJob.cancel()
+            wavDrainJob.cancel()
+            videoStreamJob.cancel()
+            return@LaunchedEffect
+        }
+        val directStreamJob = launch {
+            captureManager.audioChunkFlow.collect { pcm ->
+                if (!isMuted) {
+                    aiStudioClient.sendPcmChunk(pcm)
+                }
+            }
+        }
+        try {
+            directStreamJob.join()
+        } finally {
+            rmsJob.cancel()
+            wavDrainJob.cancel()
+            videoStreamJob.cancel()
+            aiStudioClient.stopSession()
+        }
+    }
+
+    // Hands-free voice barge-in for standard (non-Direct) Live mode:
+    // must stay alive during LiveState.SPEAKING so loud speech interrupts TTS immediately.
+    LaunchedEffect(useDirectAiStudio) {
+        if (useDirectAiStudio) return@LaunchedEffect
+        captureManager.bargeInFlow.collect {
+            if (liveState == LiveState.SPEAKING && !isMuted) {
+                ttsManager.stop()
+                resumeListening("Слушаю вас...")
+            }
+        }
+    }
+
+    // Start/restart listening cycle for standard Gemini Account Live (STT + full Gemini account answer)
+    LaunchedEffect(useDirectAiStudio, liveState, activeMode, listenCycleKey) {
+        if (useDirectAiStudio || liveState != LiveState.LISTENING) return@LaunchedEffect
+
+        if (!captureManager.isActiveCapture) {
+            captureManager.startCapture { err ->
+                userSubtitle = err
+            }
+        }
+        captureManager.setDucking(isMuted)
+
         val rmsJob = launch {
             captureManager.waveformRmsFlow.collect { amp ->
                 currentAmplitude = amp
             }
         }
 
-        if (useDirectAiStudio) {
-            // Direct Audio-to-Audio Gemini Live via AI Studio (24 kHz PCM + native barge-in + chat history saved!)
-            val ctxSummary = viewModel.messages.value.takeLast(6).joinToString("\n") { m ->
-                "${if (m.role == com.gemini.hw.core.model.MessageRole.USER) "Пользователь" else "Gemini"}: ${m.text.take(300)}"
-            }
-            val started = aiStudioClient.startDirectLiveSession(
-                apiKey = aiStudioApiKey,
-                modelName = aiStudioLiveModel,
-                contextSummary = ctxSummary,
-                onConnected = {
-                    userSubtitle = "AI Studio Live подключён • Говорите..."
-                },
-                onUserTranscript = { uText ->
-                    userSubtitle = uText
-                },
-                onModelTranscript = { mText ->
-                    liveState = LiveState.SPEAKING
-                    geminiResponseText = mText
-                },
-                onInterrupted = {
-                    liveState = LiveState.LISTENING
-                    userSubtitle = "Слушаю вас..."
-                },
-                onTurnComplete = { uText, mText ->
-                    viewModel.appendDirectLiveTurn(uText, mText)
-                    liveState = LiveState.LISTENING
-                },
-                onError = { err ->
-                    userSubtitle = "AI Studio Live ошибка: $err"
-                }
-            )
-            if (!started) {
-                rmsJob.cancel()
-                bargeInJob.cancel()
-                return@LaunchedEffect
-            }
-            val directStreamJob = launch {
-                captureManager.audioChunkFlow.collect { pcm ->
-                    if (!isMuted) {
-                        aiStudioClient.sendPcmChunk(pcm)
-                    }
-                }
-            }
-            try {
-                directStreamJob.join()
-            } finally {
-                rmsJob.cancel()
-                bargeInJob.cancel()
-                aiStudioClient.stopSession()
-            }
-        } else if (activeMode == VoiceRecognitionMode.AI_STUDIO_LIVE_TRANSLATE && aiStudioApiKey.isNotBlank()) {
+        if (activeMode == VoiceRecognitionMode.AI_STUDIO_LIVE_TRANSLATE && aiStudioApiKey.isNotBlank()) {
             // Unlimited real-time STT via AI Studio Live Translate -> full Gemini account answer + history!
             var sttFlushed = false
             val started = aiStudioClient.startSttSession(
@@ -318,7 +365,6 @@ fun GeminiLiveDialog(
             if (!started) {
                 activeMode = VoiceRecognitionMode.LOCAL_VAD_GEMINI
                 rmsJob.cancel()
-                bargeInJob.cancel()
                 return@LaunchedEffect
             }
             val streamJob = launch {
@@ -342,7 +388,6 @@ fun GeminiLiveDialog(
                 streamJob.join()
             } finally {
                 rmsJob.cancel()
-                bargeInJob.cancel()
                 vadFlushJob.cancel()
                 aiStudioClient.stopSession()
             }
@@ -440,6 +485,7 @@ fun GeminiLiveDialog(
     Dialog(
         onDismissRequest = {
             s3Client.stopSession(sendEnd = false)
+            aiStudioClient.stopSession()
             captureManager.stopCapture()
             ttsManager.stop()
             onDismiss()
@@ -1001,7 +1047,7 @@ fun GeminiLiveDialog(
                         IconButton(
                             onClick = {
                                 isMuted = !isMuted
-                                captureManager.setDucking(isMuted || liveState != LiveState.LISTENING)
+                                captureManager.setDucking(isMuted || (!useDirectAiStudio && liveState != LiveState.LISTENING))
                                 if (liveState == LiveState.LISTENING) {
                                     userSubtitle = if (isMuted) "Микрофон выключен" else "Слушаю вас..."
                                 }
@@ -1034,8 +1080,14 @@ fun GeminiLiveDialog(
                                 if (liveState == LiveState.LISTENING && !isMuted) {
                                     triggerManualSend()
                                 } else if (liveState == LiveState.SPEAKING) {
-                                    ttsManager.stop()
-                                    resumeListening()
+                                    if (useDirectAiStudio) {
+                                        aiStudioClient.flushAudioTrack()
+                                        liveState = LiveState.LISTENING
+                                        userSubtitle = "Слушаю вас..."
+                                    } else {
+                                        ttsManager.stop()
+                                        resumeListening()
+                                    }
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -1062,6 +1114,7 @@ fun GeminiLiveDialog(
                             onClick = {
                                 isCameraEnabled = false
                                 s3Client.stopSession(sendEnd = false)
+                                aiStudioClient.stopSession()
                                 captureManager.stopCapture()
                                 ttsManager.stop()
                                 onDismiss()
