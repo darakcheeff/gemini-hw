@@ -244,8 +244,10 @@ fun MainScreen(
     var voicePartialPreview by remember { mutableStateOf("") }
     var showLiveDialog by remember { mutableStateOf(false) }
     val isTranscribing by viewModel.isTranscribing.collectAsState()
+    var isFinalizingVoice by remember { mutableStateOf(false) }
 
     val sendRecognizedVoicePrompt: (String) -> Unit = { recognized ->
+        isFinalizingVoice = false
         val clean = recognized.trim()
         val combined = if (dictationBaseText.isBlank()) clean else "$dictationBaseText $clean".trim()
         val currentAtts = viewModel.pendingAttachments.value.toList()
@@ -260,6 +262,7 @@ fun MainScreen(
 
     val cancelVoiceCapture: () -> Unit = {
         isVoiceListening = false
+        isFinalizingVoice = false
         voicePartialPreview = ""
         voiceAmplitude = 0f
         dictationS3.stopSession(sendEnd = false)
@@ -270,6 +273,7 @@ fun MainScreen(
 
     val finishAndSendVoiceCapture: () -> Unit = {
         isVoiceListening = false
+        isFinalizingVoice = true
         voiceAmplitude = 0f
         if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
             dictationS3.finishAudioInput()
@@ -280,9 +284,16 @@ fun MainScreen(
                 // Safety net: if S3 final doesn't arrive within 1.5s, send the last partial cleanly
                 coroutineScope.launch {
                     kotlinx.coroutines.delay(1500)
-                    if (voicePartialPreview.trim() == pending && pending.isNotBlank()) {
+                    if (isFinalizingVoice && voicePartialPreview.trim() == pending && pending.isNotBlank()) {
                         sendRecognizedVoicePrompt(pending)
+                    } else {
+                        isFinalizingVoice = false
                     }
+                }
+            } else {
+                coroutineScope.launch {
+                    kotlinx.coroutines.delay(2000)
+                    isFinalizingVoice = false
                 }
             }
         } else if (dictationCapture.isActiveCapture) {
@@ -293,8 +304,13 @@ fun MainScreen(
                     file = wavFile,
                     mimeType = "audio/wav",
                     onResult = { recognized -> sendRecognizedVoicePrompt(recognized) },
-                    onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                    onError = { err ->
+                        isFinalizingVoice = false
+                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                    }
                 )
+            } else {
+                isFinalizingVoice = false
             }
         } else {
             val audioFile = voiceInputManager.stopRecording()
@@ -302,8 +318,13 @@ fun MainScreen(
                 viewModel.transcribeVoiceAudio(
                     file = audioFile,
                     onResult = { recognized -> sendRecognizedVoicePrompt(recognized) },
-                    onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                    onError = { err ->
+                        isFinalizingVoice = false
+                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                    }
                 )
+            } else {
+                isFinalizingVoice = false
             }
         }
     }
@@ -332,6 +353,7 @@ fun MainScreen(
 
     // Camera launcher + runtime permission check (required on Android 10 when CAMERA permission is in manifest)
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var showMultiCameraDialog by remember { mutableStateOf(false) }
     var showLogoutConfirmDialog by remember { mutableStateOf(false) }
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -348,7 +370,7 @@ fun MainScreen(
             Toast.makeText(context, "Фото прикреплено", Toast.LENGTH_SHORT).show()
         }
     }
-    val launchAttachCamera: () -> Unit = {
+    val launchSystemCamera: () -> Unit = {
         try {
             val photoFile = File(context.cacheDir, "camera/photo_${System.currentTimeMillis()}.jpg").apply {
                 parentFile?.mkdirs()
@@ -363,6 +385,20 @@ fun MainScreen(
         } catch (e: Exception) {
             Toast.makeText(context, "Ошибка запуска камеры: ${e.message}", Toast.LENGTH_SHORT).show()
         }
+    }
+    val launchAttachCamera: () -> Unit = {
+        showMultiCameraDialog = true
+    }
+    if (showMultiCameraDialog) {
+        com.gemini.hw.nativeapp.ui.components.MultiPhotoCameraDialog(
+            onDismiss = { showMultiCameraDialog = false },
+            onPhotosConfirmed = { photos ->
+                showMultiCameraDialog = false
+                photos.forEach { viewModel.addAttachment(it) }
+                Toast.makeText(context, "Прикреплено фото: ${photos.size}", Toast.LENGTH_SHORT).show()
+            },
+            onOpenSystemCamera = { launchSystemCamera() }
+        )
     }
     val attachCameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -1341,12 +1377,14 @@ fun MainScreen(
                                 }
                             )
                         }
-                        if (isLoading && messages.lastOrNull()?.role != MessageRole.MODEL) {
+                        val showLiveStatusRow = isFinalizingVoice || isTranscribing ||
+                            (isLoading && messages.lastOrNull()?.role != MessageRole.MODEL)
+                        if (showLiveStatusRow) {
                             item(key = "__live_thinking_timer__") {
                                 var elapsedSec by remember { mutableIntStateOf(0) }
-                                LaunchedEffect(isLoading) {
+                                LaunchedEffect(isLoading, isTranscribing, isFinalizingVoice) {
                                     elapsedSec = 0
-                                    while (isLoading) {
+                                    while (isLoading || isTranscribing || isFinalizingVoice) {
                                         kotlinx.coroutines.delay(1000)
                                         elapsedSec++
                                     }
@@ -1354,7 +1392,7 @@ fun MainScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     CircularProgressIndicator(
@@ -1364,6 +1402,7 @@ fun MainScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
                                         text = when {
+                                            isFinalizingVoice || isTranscribing -> "Распознавание речи..."
                                             !loadingStage.isNullOrBlank() -> loadingStage!!
                                             elapsedSec > 0 -> "${selectedModel?.shortName ?: "Gemini"} думает... ${elapsedSec} с"
                                             else -> "${selectedModel?.shortName ?: "Gemini"} думает..."

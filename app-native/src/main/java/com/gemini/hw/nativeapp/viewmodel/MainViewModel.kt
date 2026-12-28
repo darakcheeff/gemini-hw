@@ -170,8 +170,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addAttachment(attachment: Attachment) {
         _pendingAttachments.value = _pendingAttachments.value + attachment
-        // Pre-upload local files immediately in the background (without compression) like the browser
-        if (attachment.driveId == null && attachment.photosMediaKey == null &&
+        // Only pre-upload via OkHttp Scotty when WebChannel is disabled (or Canvas/Notebook active),
+        // because WebViewGeminiBridge uploads local files itself — avoids uploading every file twice!
+        val willUseOkHttpUpload = !_useWebChannel.value || _isCanvasMode.value || _currentNotebook.value != null
+        if (willUseOkHttpUpload &&
+            attachment.driveId == null && attachment.photosMediaKey == null &&
             attachment.url.isNullOrBlank() && !attachment.localUri.isNullOrBlank()
         ) {
             val key = attachment.localUri!!
@@ -207,11 +210,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeAttachment(attachmentId: String) {
+        val removed = _pendingAttachments.value.firstOrNull { it.id == attachmentId }
         _pendingAttachments.value = _pendingAttachments.value.filter { it.id != attachmentId }
+        removed?.localUri?.let { key ->
+            inFlightUploads.remove(key)?.cancel()
+            preUploadedUrls.remove(key)
+        }
     }
 
     fun clearAttachments() {
         _pendingAttachments.value = emptyList()
+        inFlightUploads.values.forEach { it.cancel() }
+        inFlightUploads.clear()
+        preUploadedUrls.clear()
     }
 
     /**
