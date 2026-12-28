@@ -365,14 +365,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun switchAccount(index: Int) {
         if (index == authRepository.getActiveAccountIndex()) return
+        activeChatSessionToken.incrementAndGet()
         generationJob?.cancel()
+        activeTranscribeJob?.cancel()
         authRepository.setActiveAccountIndex(index)
         client.resetSessionCacheForAccountSwitch()
         webViewBridge.resetForAccountSwitch()
+        clearAttachments()
+        _isLoading.value = false
+        _loadingStage.value = null
+        isTranscribing.value = false
+        _isTaskMode.value = false
+        _isCanvasMode.value = false
+        _activeCanvas.value = null
         _currentConversationId.value = null
         _currentNotebook.value = null
         _messages.value = emptyList()
         _conversations.value = emptyList()
+        _conversationNotebookMap.clear()
+        _customConvoTitles.clear()
+        _recentlyAttachedNotebookConvos.clear()
+        deletedConversationIds.clear()
         loadInitialData()
     }
 
@@ -1544,11 +1557,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
+        activeChatSessionToken.incrementAndGet()
+        generationJob?.cancel()
+        activeTranscribeJob?.cancel()
         webViewBridge.resetForAccountSwitch()
+        clearAttachments()
         authRepository.logout()
+        _isLoading.value = false
+        _loadingStage.value = null
+        isTranscribing.value = false
+        _isTaskMode.value = false
+        _isCanvasMode.value = false
+        _activeCanvas.value = null
         _messages.value = emptyList()
         _conversations.value = emptyList()
         _currentConversationId.value = null
+        _currentNotebook.value = null
+        _conversationNotebookMap.clear()
+        _customConvoTitles.clear()
+        _recentlyAttachedNotebookConvos.clear()
+        deletedConversationIds.clear()
     }
 
     override fun onCleared() {

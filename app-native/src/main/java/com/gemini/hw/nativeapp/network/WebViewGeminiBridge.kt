@@ -613,6 +613,26 @@ class WebViewGeminiBridge(
             throw e
         } finally {
             activeCallback.set(null)
+            if (!completed.get()) {
+                mainHandler.post {
+                    try {
+                        wv.evaluateJavascript(
+                            """
+                            (function(){
+                              var rm = document.querySelectorAll('button[aria-label*="Удалить"], button[aria-label*="Remove file"], button[aria-label*="Remove image"]');
+                              for (var i = 0; i < rm.length; i++) { try { rm[i].click(); } catch(e) {} }
+                              var ed = document.querySelector('rich-textarea div[contenteditable="true"], div[contenteditable="true"], textarea');
+                              if (ed) {
+                                if (ed.tagName === 'TEXTAREA') ed.value = '';
+                                else ed.textContent = '';
+                              }
+                            })()
+                            """.trimIndent(),
+                            null
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
         }
 
         awaitClose {

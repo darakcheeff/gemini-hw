@@ -180,7 +180,6 @@ fun MainScreen(
         }
     }
     val focusManager = LocalFocusManager.current
-    val listState = rememberLazyListState()
     val loadingStage by viewModel.loadingStage.collectAsState()
     val liveAutoDetect by viewModel.liveAutoDetect.collectAsState()
     val isTaskMode by viewModel.isTaskMode.collectAsState()
@@ -195,22 +194,6 @@ fun MainScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Isolate draft/input state cleanly when switching chats
-    LaunchedEffect(currentConvoId) {
-        inputText = ""
-        isInputFocused = false
-        clearFocusSignal++
-    }
-
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) {
-                listState.animateScrollToItem(total - 1, scrollOffset = Int.MAX_VALUE)
-            }
-        }
     }
 
     LaunchedEffect(drawerState.isOpen) {
@@ -399,6 +382,20 @@ fun MainScreen(
             },
             onOpenSystemCamera = { launchSystemCamera() }
         )
+    }
+
+    // Strict per-chat isolation: destroy & reset ALL transient UI/voice/attachment state when switching chats
+    LaunchedEffect(currentConvoId) {
+        cancelVoiceCapture()
+        inputText = ""
+        selectedTool = null
+        dictationBaseText = ""
+        voicePartialPreview = ""
+        isFinalizingVoice = false
+        tempCameraUri = null
+        editAttachmentCallback = null
+        isInputFocused = false
+        clearFocusSignal++
     }
     val attachCameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -1199,6 +1196,15 @@ fun MainScreen(
                         }
                 ) {
                 key(currentConvoId ?: "__new__") {
+                val listState = rememberLazyListState()
+                LaunchedEffect(messages.size) {
+                    if (messages.isNotEmpty()) {
+                        val total = listState.layoutInfo.totalItemsCount
+                        if (total > 0) {
+                            listState.animateScrollToItem(total - 1, scrollOffset = Int.MAX_VALUE)
+                        }
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize()
