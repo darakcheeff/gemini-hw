@@ -176,6 +176,19 @@ class AiStudioLiveClient(private val context: Context? = null) {
             return if (trimmed.startsWith("models/")) trimmed else "models/$trimmed"
         }
 
+        private fun isGemini3OrNewer(modelName: String): Boolean {
+            val verMatch = Regex("gemini-(\\d+)").find(modelName.lowercase())
+            val major = verMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 2
+            return major >= 3
+        }
+
+        private fun buildThinkingConfig(modelName: String): JSONObject =
+            if (isGemini3OrNewer(modelName)) {
+                JSONObject().put("thinkingLevel", "minimal")
+            } else {
+                JSONObject().put("thinkingBudget", 0)
+            }
+
         private fun buildFallbackChain(requestedModel: String, isStt: Boolean): List<String> {
             val defaults = if (isStt) {
                 listOf(
@@ -184,8 +197,10 @@ class AiStudioLiveClient(private val context: Context? = null) {
                 )
             } else {
                 listOf(
+                    "models/gemini-4-live",
+                    "models/gemini-3.8-live",
+                    "models/gemini-3.1-flash-live-preview",
                     "models/gemini-2.5-flash-native-audio-latest",
-                    "models/gemini-2.5-flash-native-audio-preview-12-2025",
                     "models/gemini-2.0-flash-exp"
                 )
             }
@@ -275,7 +290,9 @@ class AiStudioLiveClient(private val context: Context? = null) {
                     put("model", normalizedModel)
                     put("generationConfig", JSONObject().apply {
                         put("responseModalities", JSONArray().put("AUDIO"))
-                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        if (!isTranslateModel || !isGemini3OrNewer(normalizedModel)) {
+                            put("thinkingConfig", buildThinkingConfig(normalizedModel))
+                        }
                         if (isTranslateModel) {
                             put("translationConfig", JSONObject().apply {
                                 put("targetLanguageCode", languageCode)
@@ -434,6 +451,7 @@ class AiStudioLiveClient(private val context: Context? = null) {
         index: Int,
         sysPrompt: String,
         voiceName: String,
+        includeThinkingConfig: Boolean = true,
         onStatus: (String) -> Unit,
         onConnected: (activeModel: String) -> Unit,
         onUserTranscript: (String) -> Unit,
@@ -463,7 +481,9 @@ class AiStudioLiveClient(private val context: Context? = null) {
                     put("model", normalizedModel)
                     put("generationConfig", JSONObject().apply {
                         put("responseModalities", JSONArray().put("AUDIO"))
-                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        if (includeThinkingConfig) {
+                            put("thinkingConfig", buildThinkingConfig(normalizedModel))
+                        }
                         put("speechConfig", JSONObject().apply {
                             put("voiceConfig", JSONObject().apply {
                                 put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName))
@@ -559,7 +579,7 @@ class AiStudioLiveClient(private val context: Context? = null) {
                     NetworkDebugLog.log("AISTUDIO_ERR", normalizedModel, note = msg, isError = true)
                     if (!wasReady && index + 1 < candidates.size) {
                         connectDirectLiveCandidate(
-                            apiKey, candidates, index + 1, sysPrompt, voiceName,
+                            apiKey, candidates, index + 1, sysPrompt, voiceName, true,
                             onStatus, onConnected, onUserTranscript, onModelTranscript,
                             onInterrupted, onTurnComplete, onError
                         )
@@ -575,10 +595,18 @@ class AiStudioLiveClient(private val context: Context? = null) {
                 isConnected.set(false)
                 isSetupComplete.set(false)
                 if (!isClosedManually.get() && code != 1000) {
-                    if (!wasReady && index + 1 < candidates.size) {
+                    if (!wasReady && code == 1007 && includeThinkingConfig && reason.contains("thinking", ignoreCase = true)) {
+                        // Retry the SAME model without thinkingConfig before falling back to an older model
+                        NetworkDebugLog.log("AISTUDIO_RETRY", normalizedModel, note = "retry without thinkingConfig")
+                        connectDirectLiveCandidate(
+                            apiKey, candidates, index, sysPrompt, voiceName, false,
+                            onStatus, onConnected, onUserTranscript, onModelTranscript,
+                            onInterrupted, onTurnComplete, onError
+                        )
+                    } else if (!wasReady && index + 1 < candidates.size) {
                         NetworkDebugLog.log("AISTUDIO_FALLBACK", candidates[index + 1], note = "from $normalizedModel ($code)")
                         connectDirectLiveCandidate(
-                            apiKey, candidates, index + 1, sysPrompt, voiceName,
+                            apiKey, candidates, index + 1, sysPrompt, voiceName, true,
                             onStatus, onConnected, onUserTranscript, onModelTranscript,
                             onInterrupted, onTurnComplete, onError
                         )
