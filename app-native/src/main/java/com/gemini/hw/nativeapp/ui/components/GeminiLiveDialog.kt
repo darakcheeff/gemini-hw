@@ -61,6 +61,11 @@ fun GeminiLiveDialog(
     val vadPauseMs by viewModel.vadPauseMs.collectAsState()
     val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
     val liveAutoDetect by viewModel.liveAutoDetect.collectAsState()
+    val aiStudioApiKey by viewModel.aiStudioApiKey.collectAsState()
+    val aiStudioSttModel by viewModel.aiStudioSttModel.collectAsState()
+    val aiStudioLiveModel by viewModel.aiStudioLiveModel.collectAsState()
+    val liveDirectAiStudio by viewModel.liveDirectAiStudio.collectAsState()
+    val useDirectAiStudio = liveDirectAiStudio && aiStudioApiKey.isNotBlank()
 
     // Active engine can auto-fallback from S3 to Local VAD if S3 fails
     var activeMode by remember(voiceMode) { mutableStateOf(voiceMode) }
@@ -98,6 +103,7 @@ fun GeminiLiveDialog(
     }
     val debugTelemetry by captureManager.debugTelemetry.collectAsState()
     val s3Client = remember { viewModel.createS3StreamingClient() }
+    val aiStudioClient = remember { com.gemini.hw.nativeapp.audio.AiStudioLiveClient() }
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val idlePulse by infiniteTransition.animateFloat(
@@ -195,7 +201,10 @@ fun GeminiLiveDialog(
 
     fun triggerManualSend() {
         if (liveState != LiveState.LISTENING) return
-        if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+        if (useDirectAiStudio || activeMode == VoiceRecognitionMode.AI_STUDIO_LIVE_TRANSLATE) {
+            aiStudioClient.sendActivityEnd()
+            userSubtitle = "Завершение распознавания..."
+        } else if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
             s3Client.finishAudioInput()
             userSubtitle = "Завершение распознавания..."
         } else {
@@ -220,13 +229,124 @@ fun GeminiLiveDialog(
         captureManager.setDucking(false)
 
         // Collect live RMS amplitude for orb animation
+        // Hands-free voice barge-in: if user speaks loudly while Gemini is speaking, interrupt immediately
+        val bargeInJob = launch {
+            captureManager.bargeInFlow.collect {
+                if (liveState == LiveState.SPEAKING && !isMuted) {
+                    ttsManager.stop()
+                    resumeListening("Слушаю вас...")
+                }
+            }
+        }
         val rmsJob = launch {
             captureManager.waveformRmsFlow.collect { amp ->
                 currentAmplitude = amp
             }
         }
 
-        if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+        if (useDirectAiStudio) {
+            // Direct Audio-to-Audio Gemini Live via AI Studio (24 kHz PCM + native barge-in + chat history saved!)
+            val ctxSummary = viewModel.messages.value.takeLast(6).joinToString("\n") { m ->
+                "${if (m.role == com.gemini.hw.core.model.MessageRole.USER) "Пользователь" else "Gemini"}: ${m.text.take(300)}"
+            }
+            val started = aiStudioClient.startDirectLiveSession(
+                apiKey = aiStudioApiKey,
+                modelName = aiStudioLiveModel,
+                contextSummary = ctxSummary,
+                onConnected = {
+                    userSubtitle = "AI Studio Live подключён • Говорите..."
+                },
+                onUserTranscript = { uText ->
+                    userSubtitle = uText
+                },
+                onModelTranscript = { mText ->
+                    liveState = LiveState.SPEAKING
+                    geminiResponseText = mText
+                },
+                onInterrupted = {
+                    liveState = LiveState.LISTENING
+                    userSubtitle = "Слушаю вас..."
+                },
+                onTurnComplete = { uText, mText ->
+                    viewModel.appendDirectLiveTurn(uText, mText)
+                    liveState = LiveState.LISTENING
+                },
+                onError = { err ->
+                    userSubtitle = "AI Studio Live ошибка: $err"
+                }
+            )
+            if (!started) {
+                rmsJob.cancel()
+                bargeInJob.cancel()
+                return@LaunchedEffect
+            }
+            val directStreamJob = launch {
+                captureManager.audioChunkFlow.collect { pcm ->
+                    if (!isMuted) {
+                        aiStudioClient.sendPcmChunk(pcm)
+                    }
+                }
+            }
+            try {
+                directStreamJob.join()
+            } finally {
+                rmsJob.cancel()
+                bargeInJob.cancel()
+                aiStudioClient.stopSession()
+            }
+        } else if (activeMode == VoiceRecognitionMode.AI_STUDIO_LIVE_TRANSLATE && aiStudioApiKey.isNotBlank()) {
+            // Unlimited real-time STT via AI Studio Live Translate -> full Gemini account answer + history!
+            var sttFlushed = false
+            val started = aiStudioClient.startSttSession(
+                apiKey = aiStudioApiKey,
+                modelName = aiStudioSttModel,
+                languageCode = "ru",
+                onPartial = { partial ->
+                    if (liveState == LiveState.LISTENING) userSubtitle = partial
+                },
+                onFinal = { finalText ->
+                    handleRecognizedText(finalText)
+                },
+                onError = { err ->
+                    if (liveState == LiveState.LISTENING) {
+                        aiStudioClient.stopSession()
+                        activeMode = VoiceRecognitionMode.LOCAL_VAD_GEMINI
+                        userSubtitle = "AI Studio STT ошибка ($err) — переключено на VAD"
+                    }
+                }
+            )
+            if (!started) {
+                activeMode = VoiceRecognitionMode.LOCAL_VAD_GEMINI
+                rmsJob.cancel()
+                bargeInJob.cancel()
+                return@LaunchedEffect
+            }
+            val streamJob = launch {
+                captureManager.audioChunkFlow.collect { pcm ->
+                    if (liveState == LiveState.LISTENING && !sttFlushed) {
+                        aiStudioClient.sendPcmChunk(pcm)
+                    }
+                }
+            }
+            val vadFlushJob = launch {
+                captureManager.completedPhraseWavFlow.collect { wav ->
+                    wav.delete()
+                    if (liveState == LiveState.LISTENING && liveAutoDetect && !sttFlushed) {
+                        sttFlushed = true
+                        aiStudioClient.sendActivityEnd()
+                        userSubtitle = "Распознавание..."
+                    }
+                }
+            }
+            try {
+                streamJob.join()
+            } finally {
+                rmsJob.cancel()
+                bargeInJob.cancel()
+                vadFlushJob.cancel()
+                aiStudioClient.stopSession()
+            }
+        } else if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
             var s3Failed = false
             val started = s3Client.startSession(
                 language = "ru",
@@ -311,6 +431,7 @@ fun GeminiLiveDialog(
     DisposableEffect(Unit) {
         onDispose {
             s3Client.stopSession(sendEnd = false)
+            aiStudioClient.stopSession()
             captureManager.stopCapture()
             ttsManager.stop()
         }
@@ -487,11 +608,14 @@ fun GeminiLiveDialog(
                                         maxLines = 1
                                     )
                                     Text(
-                                        text = if (activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
-                                            "Потоковый S3 (как в браузере)"
-                                        } else {
-                                            val neural = if (captureManager.isNeuralEngineActive) "GoogleEndpointer" else "Адаптивный VAD"
-                                            "Локальный VAD • $neural (${vadPauseMs} мс)"
+                                        text = when {
+                                            useDirectAiStudio -> "AI Studio Audio Live (${aiStudioLiveModel.removePrefix("models/")})"
+                                            activeMode == VoiceRecognitionMode.AI_STUDIO_LIVE_TRANSLATE -> "AI Studio STT (${aiStudioSttModel.removePrefix("models/")})"
+                                            activeMode == VoiceRecognitionMode.GOOGLE_S3_STREAMING -> "Потоковый S3 (как в браузере)"
+                                            else -> {
+                                                val neural = if (captureManager.isNeuralEngineActive) "GoogleEndpointer" else "Адаптивный VAD"
+                                                "Локальный VAD • $neural (${vadPauseMs} мс)"
+                                            }
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,

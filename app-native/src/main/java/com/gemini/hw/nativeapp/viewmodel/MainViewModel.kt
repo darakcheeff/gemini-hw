@@ -49,6 +49,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _ttsEngine = MutableStateFlow(voicePrefs.getTtsEngine())
     val ttsEngine: StateFlow<TtsEngineMode> = _ttsEngine.asStateFlow()
 
+    private val _aiStudioApiKey = MutableStateFlow(voicePrefs.getAiStudioApiKey())
+    val aiStudioApiKey: StateFlow<String> = _aiStudioApiKey.asStateFlow()
+
+    private val _aiStudioSttModel = MutableStateFlow(voicePrefs.getAiStudioSttModel())
+    val aiStudioSttModel: StateFlow<String> = _aiStudioSttModel.asStateFlow()
+
+    private val _aiStudioLiveModel = MutableStateFlow(voicePrefs.getAiStudioLiveModel())
+    val aiStudioLiveModel: StateFlow<String> = _aiStudioLiveModel.asStateFlow()
+
+    private val _liveDirectAiStudio = MutableStateFlow(voicePrefs.isLiveDirectAiStudioEnabled())
+    val liveDirectAiStudio: StateFlow<Boolean> = _liveDirectAiStudio.asStateFlow()
+
+    fun setAiStudioApiKey(key: String) {
+        voicePrefs.setAiStudioApiKey(key)
+        _aiStudioApiKey.value = voicePrefs.getAiStudioApiKey()
+    }
+
+    fun setAiStudioSttModel(model: String) {
+        voicePrefs.setAiStudioSttModel(model)
+        _aiStudioSttModel.value = voicePrefs.getAiStudioSttModel()
+    }
+
+    fun setAiStudioLiveModel(model: String) {
+        voicePrefs.setAiStudioLiveModel(model)
+        _aiStudioLiveModel.value = voicePrefs.getAiStudioLiveModel()
+    }
+
+    fun setLiveDirectAiStudio(enabled: Boolean) {
+        voicePrefs.setLiveDirectAiStudioEnabled(enabled)
+        _liveDirectAiStudio.value = enabled
+    }
+
+    /**
+     * Appends a completed Direct AI Studio Live voice turn directly into the active chat history
+     * so the user never loses conversation context or transcripts.
+     */
+    fun appendDirectLiveTurn(userText: String, modelText: String) {
+        val u = userText.trim()
+        val m = modelText.trim()
+        if (u.isBlank() && m.isBlank()) return
+        val cid = _currentConversationId.value ?: "live_local"
+        val now = System.currentTimeMillis()
+        val added = buildList {
+            if (u.isNotBlank()) {
+                add(ChatMessage(id = "live_u_$now", conversationId = cid, role = MessageRole.USER, text = u))
+            }
+            if (m.isNotBlank()) {
+                add(ChatMessage(id = "live_m_${now + 1}", conversationId = cid, role = MessageRole.MODEL, text = m))
+            }
+        }
+        _messages.value = _messages.value + added
+    }
+
     private val _useWebChannel = MutableStateFlow(uiPrefs.getBoolean("use_webchannel", true))
     val useWebChannel: StateFlow<Boolean> = _useWebChannel.asStateFlow()
 

@@ -24,6 +24,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gemini.hw.nativeapp.audio.TtsEngineMode
 import com.gemini.hw.nativeapp.audio.VoiceRecognitionMode
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,6 +41,14 @@ fun SettingsDialog(
     onVoiceDebugChanged: (Boolean) -> Unit,
     useWebChannel: Boolean = true,
     onUseWebChannelChanged: (Boolean) -> Unit = {},
+    aiStudioApiKey: String = "",
+    onAiStudioApiKeyChanged: (String) -> Unit = {},
+    aiStudioSttModel: String = "",
+    onAiStudioSttModelChanged: (String) -> Unit = {},
+    aiStudioLiveModel: String = "",
+    onAiStudioLiveModelChanged: (String) -> Unit = {},
+    liveDirectAiStudio: Boolean = false,
+    onLiveDirectAiStudioChanged: (Boolean) -> Unit = {},
     savedPromptsCount: Int,
     onOpenSavedPrompts: () -> Unit,
     onDismiss: () -> Unit
@@ -224,6 +233,175 @@ fun SettingsDialog(
                                 else "Управление избранными промптами",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // --- Section 2b: AI Studio (Gemini 4 / 3.8 / 3.5 Live & Translate) ---
+                var apiKeyDraft by remember(aiStudioApiKey) { mutableStateOf(aiStudioApiKey) }
+                var sttModelDraft by remember(aiStudioSttModel) { mutableStateOf(aiStudioSttModel) }
+                var liveModelDraft by remember(aiStudioLiveModel) { mutableStateOf(aiStudioLiveModel) }
+                var discoveredSttModels by remember { mutableStateOf<List<String>>(emptyList()) }
+                var discoveredLiveModels by remember { mutableStateOf<List<String>>(emptyList()) }
+                var discoveryStatus by remember { mutableStateOf<String?>(null) }
+                var isDiscovering by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+
+                SettingsSectionHeader(
+                    icon = Icons.Default.Mic,
+                    title = "AI Studio (Gemini 4 Live / Translate)"
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = {
+                                apiKeyDraft = it
+                                onAiStudioApiKeyChanged(it)
+                            },
+                            label = { Text("API ключ AI Studio (опционально)") },
+                            placeholder = { Text("AIza...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (apiKeyDraft.isBlank()) {
+                                        discoveryStatus = "Введите API ключ"
+                                        return@OutlinedButton
+                                    }
+                                    isDiscovering = true
+                                    discoveryStatus = "Загрузка списка моделей..."
+                                    scope.launch {
+                                        val res = com.gemini.hw.nativeapp.audio.AiStudioLiveClient.discoverBidiModels(apiKeyDraft)
+                                        isDiscovering = false
+                                        if (res.isSuccess) {
+                                            val (trList, lvList) = res.getOrThrow()
+                                            discoveredSttModels = trList
+                                            discoveredLiveModels = lvList
+                                            if (trList.isNotEmpty()) {
+                                                sttModelDraft = trList.first()
+                                                onAiStudioSttModelChanged(trList.first())
+                                            }
+                                            if (lvList.isNotEmpty()) {
+                                                liveModelDraft = lvList.first()
+                                                onAiStudioLiveModelChanged(lvList.first())
+                                            }
+                                            discoveryStatus = "Найдено: ${trList.size} Translate, ${lvList.size} Live"
+                                        } else {
+                                            discoveryStatus = "Ошибка: ${res.exceptionOrNull()?.message}"
+                                        }
+                                    }
+                                },
+                                enabled = !isDiscovering
+                            ) {
+                                Text(if (isDiscovering) "Проверка..." else "Проверить и загрузить модели", fontSize = 12.sp)
+                            }
+                        }
+
+                        if (!discoveryStatus.isNullOrBlank()) {
+                            Text(
+                                text = discoveryStatus!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = sttModelDraft,
+                            onValueChange = {
+                                sttModelDraft = it
+                                onAiStudioSttModelChanged(it)
+                            },
+                            label = { Text("Модель STT (Live Translate)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (discoveredSttModels.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                discoveredSttModels.take(3).forEach { m ->
+                                    val short = m.removePrefix("models/")
+                                    FilterChip(
+                                        selected = sttModelDraft == m,
+                                        onClick = {
+                                            sttModelDraft = m
+                                            onAiStudioSttModelChanged(m)
+                                        },
+                                        label = { Text(short.take(22), fontSize = 11.sp, maxLines = 1) }
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = liveModelDraft,
+                            onValueChange = {
+                                liveModelDraft = it
+                                onAiStudioLiveModelChanged(it)
+                            },
+                            label = { Text("Модель Direct Audio Live") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (discoveredLiveModels.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                discoveredLiveModels.take(3).forEach { m ->
+                                    val short = m.removePrefix("models/")
+                                    FilterChip(
+                                        selected = liveModelDraft == m,
+                                        onClick = {
+                                            liveModelDraft = m
+                                            onAiStudioLiveModelChanged(m)
+                                        },
+                                        label = { Text(short.take(22), fontSize = 11.sp, maxLines = 1) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Прямой аудио-Live через AI Studio",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Вкл: мгновенный живой голос 24 кГц + нативное перебивание (транскрипт сохраняется в чат). Выкл: полноценные развёрнутые ответы аккаунта Gemini.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = liveDirectAiStudio,
+                                onCheckedChange = onLiveDirectAiStudioChanged
                             )
                         }
                     }

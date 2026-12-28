@@ -210,6 +210,11 @@ fun MainScreen(
     val voiceDebugEnabled by viewModel.voiceDebugEnabled.collectAsState()
     val ttsEngine by viewModel.ttsEngine.collectAsState()
     val useWebChannel by viewModel.useWebChannel.collectAsState()
+    val aiStudioApiKey by viewModel.aiStudioApiKey.collectAsState()
+    val aiStudioSttModel by viewModel.aiStudioSttModel.collectAsState()
+    val aiStudioLiveModel by viewModel.aiStudioLiveModel.collectAsState()
+    val liveDirectAiStudio by viewModel.liveDirectAiStudio.collectAsState()
+    val dictationAiStudio = remember { com.gemini.hw.nativeapp.audio.AiStudioLiveClient() }
     var showSettingsDialog by remember { mutableStateOf(false) }
     // Inline voice dictation records continuously until the user taps Send (no auto-cut on pause)
     val dictationCapture = remember(voiceDebugEnabled) {
@@ -249,6 +254,7 @@ fun MainScreen(
         voicePartialPreview = ""
         voiceAmplitude = 0f
         dictationS3.stopSession(sendEnd = false)
+        dictationAiStudio.stopSession()
         dictationJob?.cancel()
         dictationCapture.stopCapture()
         voiceInputManager.cancelRecording()
@@ -258,7 +264,30 @@ fun MainScreen(
         isVoiceListening = false
         isFinalizingVoice = true
         voiceAmplitude = 0f
-        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
+        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.AI_STUDIO_LIVE_TRANSLATE && aiStudioApiKey.isNotBlank() && dictationCapture.isActiveCapture) {
+            dictationAiStudio.sendActivityEnd()
+            dictationJob?.cancel()
+            dictationCapture.stopCapture()
+            val pending = voicePartialPreview.trim()
+            if (pending.isNotBlank()) {
+                coroutineScope.launch {
+                    kotlinx.coroutines.delay(1500)
+                    if (isFinalizingVoice && voicePartialPreview.trim() == pending && pending.isNotBlank()) {
+                        dictationAiStudio.stopSession()
+                        sendRecognizedVoicePrompt(pending)
+                    } else {
+                        dictationAiStudio.stopSession()
+                        isFinalizingVoice = false
+                    }
+                }
+            } else {
+                coroutineScope.launch {
+                    kotlinx.coroutines.delay(2000)
+                    dictationAiStudio.stopSession()
+                    isFinalizingVoice = false
+                }
+            }
+        } else if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING && dictationCapture.isActiveCapture) {
             dictationS3.finishAudioInput()
             dictationJob?.cancel()
             dictationCapture.stopCapture()
@@ -322,6 +351,7 @@ fun MainScreen(
         onDispose {
             dictationJob?.cancel()
             dictationS3.stopSession(sendEnd = false)
+            dictationAiStudio.stopSession()
             dictationCapture.stopCapture()
             voiceInputManager.cancelRecording()
             ttsManager.destroy()
@@ -1718,7 +1748,43 @@ fun MainScreen(
                                                         clearFocusSignal++
                                                         dictationBaseText = inputText.trim()
                                                         voicePartialPreview = ""
-                                                        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
+                                                        if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.AI_STUDIO_LIVE_TRANSLATE && aiStudioApiKey.isNotBlank()) {
+                                                            val ok = dictationAiStudio.startSttSession(
+                                                                apiKey = aiStudioApiKey,
+                                                                modelName = aiStudioSttModel,
+                                                                languageCode = "ru",
+                                                                onPartial = { partial ->
+                                                                    voicePartialPreview = partial
+                                                                    inputText = if (dictationBaseText.isBlank()) partial else "$dictationBaseText $partial".trim()
+                                                                },
+                                                                onFinal = { finalText ->
+                                                                    isVoiceListening = false
+                                                                    voiceAmplitude = 0f
+                                                                    dictationJob?.cancel()
+                                                                    dictationCapture.stopCapture()
+                                                                    dictationAiStudio.stopSession()
+                                                                    sendRecognizedVoicePrompt(finalText)
+                                                                },
+                                                                onError = { err ->
+                                                                    dictationAiStudio.stopSession()
+                                                                    Toast.makeText(context, "AI Studio STT: $err", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            )
+                                                            if (ok && dictationCapture.startCapture { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }) {
+                                                                isVoiceListening = true
+                                                                dictationJob?.cancel()
+                                                                dictationJob = coroutineScope.launch {
+                                                                    launch {
+                                                                        dictationCapture.waveformRmsFlow.collect { amp -> voiceAmplitude = amp }
+                                                                    }
+                                                                    launch {
+                                                                        dictationCapture.audioChunkFlow.collect { pcm ->
+                                                                            if (isVoiceListening) dictationAiStudio.sendPcmChunk(pcm)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else if (voiceMode == com.gemini.hw.nativeapp.audio.VoiceRecognitionMode.GOOGLE_S3_STREAMING) {
                                                             val s3Ok = dictationS3.startSession(
                                                                 language = "ru",
                                                                 onPartialResult = { partial ->
@@ -2274,6 +2340,14 @@ fun MainScreen(
             onVoiceDebugChanged = { viewModel.setVoiceDebugEnabled(it) },
             useWebChannel = useWebChannel,
             onUseWebChannelChanged = { viewModel.setUseWebChannel(it) },
+            aiStudioApiKey = aiStudioApiKey,
+            onAiStudioApiKeyChanged = { viewModel.setAiStudioApiKey(it) },
+            aiStudioSttModel = aiStudioSttModel,
+            onAiStudioSttModelChanged = { viewModel.setAiStudioSttModel(it) },
+            aiStudioLiveModel = aiStudioLiveModel,
+            onAiStudioLiveModelChanged = { viewModel.setAiStudioLiveModel(it) },
+            liveDirectAiStudio = liveDirectAiStudio,
+            onLiveDirectAiStudioChanged = { viewModel.setLiveDirectAiStudio(it) },
             savedPromptsCount = savedPrompts.size,
             onOpenSavedPrompts = {
                 showSettingsDialog = false

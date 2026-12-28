@@ -66,6 +66,9 @@ class HybridVoiceCaptureManager(
     private val _waveformRmsFlow = MutableSharedFlow<Float>(extraBufferCapacity = 16)
     val waveformRmsFlow: SharedFlow<Float> = _waveformRmsFlow.asSharedFlow()
 
+    private val _bargeInFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val bargeInFlow: SharedFlow<Unit> = _bargeInFlow.asSharedFlow()
+
     private val _speechActiveFlow = MutableSharedFlow<Boolean>(extraBufferCapacity = 16)
     val speechActiveFlow: SharedFlow<Boolean> = _speechActiveFlow.asSharedFlow()
 
@@ -99,6 +102,8 @@ class HybridVoiceCaptureManager(
 
     private val isRecording = AtomicBoolean(false)
     private val isDucking = AtomicBoolean(false)
+    @Volatile
+    private var duckingStartedAtMs: Long = 0L
     private val manualPhraseBuffer = ByteArrayOutputStream(CHUNK_SIZE_BYTES * 80)
 
     val isActiveCapture: Boolean get() = isRecording.get()
@@ -107,6 +112,7 @@ class HybridVoiceCaptureManager(
     fun setDucking(enabled: Boolean) {
         if (enabled) {
             unduckJob?.cancel()
+            duckingStartedAtMs = System.currentTimeMillis()
             isDucking.set(true)
         } else {
             unduckJob?.cancel()
@@ -193,6 +199,8 @@ class HybridVoiceCaptureManager(
                 val currentPhraseStream = ByteArrayOutputStream(CHUNK_SIZE_BYTES * 80)
                 var currentAmbientFloor = 120.0
                 var speakingPeakRms = 0.0
+                var duckingSpeakerFloor = 500.0
+                var consecutiveBargeInChunks = 0
                 var tickCounter = 0
 
                 while (isRecording.get() && isActive) {
@@ -206,8 +214,28 @@ class HybridVoiceCaptureManager(
                     _waveformRmsFlow.tryEmit((rms / 3500.0).toFloat().coerceIn(0f, 1f))
 
                     if (isDucking.get()) {
+                        // Adaptive voice barge-in detector: ignores TTS speaker playback, triggers on loud close user speech
+                        val elapsedDuck = System.currentTimeMillis() - duckingStartedAtMs
+                        if (elapsedDuck > 500L) {
+                            val bargeThreshold = maxOf(duckingSpeakerFloor * 2.1, 1400.0)
+                            if (rms > bargeThreshold) {
+                                consecutiveBargeInChunks++
+                                if (consecutiveBargeInChunks >= 3) {
+                                    consecutiveBargeInChunks = 0
+                                    appendDebugLog("BARGE_IN rms=${"%.1f".format(rms)} thr=${"%.1f".format(bargeThreshold)}")
+                                    _bargeInFlow.tryEmit(Unit)
+                                }
+                            } else {
+                                consecutiveBargeInChunks = 0
+                                duckingSpeakerFloor = duckingSpeakerFloor * 0.88 + rms * 0.12
+                            }
+                        } else {
+                            consecutiveBargeInChunks = 0
+                            duckingSpeakerFloor = maxOf(350.0, duckingSpeakerFloor * 0.8 + rms * 0.2)
+                        }
                         continue
                     }
+                    consecutiveBargeInChunks = 0
 
                     val currentChunk = buffer.copyOf(readBytes)
                     tickCounter++
