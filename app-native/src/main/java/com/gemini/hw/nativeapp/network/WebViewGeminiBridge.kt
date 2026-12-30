@@ -355,19 +355,29 @@ class WebViewGeminiBridge(
             )
         }
 
-        val escapedPrompt = JSONObject.quote(prompt)
         val wantTaskJs = if (isTaskMode) "true" else "false"
-        val sendScript = """
+        // Step 1: Switch "Задача" / "Чат" mode first and let Angular re-render the input form before typing
+        val modeRes = unquoteJsString(evalJs(wv, """
             (function(){
               var wantTask = $wantTaskJs;
               try {
                 var btns = document.querySelectorAll('button, [role="tab"], [role="button"]');
                 for (var i = 0; i < btns.length; i++) {
                   var txt = (btns[i].innerText || '').trim().toLowerCase();
-                  if (wantTask && (txt === 'задача' || txt === 'task')) { btns[i].click(); break; }
-                  if (!wantTask && (txt === 'чат' || txt === 'chat')) { btns[i].click(); break; }
+                  if (wantTask && (txt === 'задача' || txt === 'task')) { btns[i].click(); return 'CLICKED_TASK'; }
+                  if (!wantTask && (txt === 'чат' || txt === 'chat')) { btns[i].click(); return 'CLICKED_CHAT'; }
                 }
               } catch(e) {}
+              return 'NO_SWITCH';
+            })()
+        """.trimIndent()))
+        if (modeRes == "CLICKED_TASK" || modeRes == "CLICKED_CHAT") {
+            delay(350)
+        }
+
+        val escapedPrompt = JSONObject.quote(prompt)
+        val sendScript = """
+            (function(){
               var ed = document.querySelector('rich-textarea div[contenteditable="true"], div[contenteditable="true"], textarea');
               if (!ed) return 'NO_EDITOR';
               ed.focus();
@@ -393,7 +403,7 @@ class WebViewGeminiBridge(
                 } else {
                   ed.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true}));
                 }
-              }, 120);
+              }, 180);
               return 'SENT';
             })()
         """.trimIndent()
@@ -412,7 +422,9 @@ class WebViewGeminiBridge(
         val lastText = AtomicReference("")
         val lastThoughts = AtomicReference("")
         val resolvedConvoId = AtomicReference(conversationId.orEmpty())
+        val lastDiag = AtomicReference("")
         val gotAnyContent = AtomicBoolean(false)
+        val isGeneratingNow = AtomicBoolean(false)
         val completed = AtomicBoolean(false)
         val streamStart = System.currentTimeMillis()
         var lastChangeAt = streamStart
@@ -439,13 +451,16 @@ class WebViewGeminiBridge(
                 val text = obj.optString("text", "")
                 val thoughts = obj.optString("thoughts", "")
                 val generating = obj.optBoolean("generating", false)
+                isGeneratingNow.set(generating)
+                lastDiag.set("gen=$generating mr=${obj.optInt("mrCount", -1)} url=${obj.optString("path", "")}")
 
                 val changed = (text.isNotEmpty() && text != lastText.get()) ||
                     (thoughts.isNotEmpty() && thoughts != lastThoughts.get())
-                if (changed) {
+                if (changed || generating) {
+                    if (changed) stablePolls = 0
                     lastChangeAt = System.currentTimeMillis()
-                    stablePolls = 0
-                } else {
+                }
+                if (!changed) {
                     stablePolls++
                 }
 
@@ -548,14 +563,22 @@ class WebViewGeminiBridge(
                   })(contentEl).replace(/\n{3,}/g, '\n\n').trim();
                 }
               }
-              var stopBtn = document.querySelector('button[aria-label*="Остановить"], button[aria-label*="Stop"], button.stop');
-              var cm = location.pathname.match(/\/app\/([a-zA-Z0-9_-]+)/);
+              var stopBtn = document.querySelector('button[aria-label*="Остановить"], button[aria-label*="Stop"], button.stop, [data-test-id="stop-button"]');
+              var cm = location.pathname.match(/\/(?:app|task)\/([a-zA-Z0-9_-]+)/);
               var cid = cm ? ('c_' + cm[1].replace(/^c_/, '')) : '';
+              if (!text && !thoughts && isNew && mrs.length > 0) {
+                var rawLast = (mrs[mrs.length - 1].innerText || '').trim();
+                if (rawLast.length > 3) {
+                  thoughts = rawLast.slice(0, 600);
+                }
+              }
               var payload = JSON.stringify({
                 cid: cid,
                 text: text,
                 thoughts: thoughts,
-                generating: !!stopBtn
+                generating: !!stopBtn,
+                mrCount: mrs.length,
+                path: location.pathname
               });
               if (window.$JS_INTERFACE_NAME) {
                 window.$JS_INTERFACE_NAME.onUpdate(payload);
@@ -565,20 +588,22 @@ class WebViewGeminiBridge(
         """.trimIndent()
 
         val firstTokenLimitMs = if (isTaskMode) 60_000L else FIRST_TOKEN_TIMEOUT_MS
+        val maxWaitMs = if (isTaskMode) 300_000L else MAX_GENERATION_MS
         try {
-            while (!completed.get() && (System.currentTimeMillis() - streamStart) < MAX_GENERATION_MS) {
+            while (!completed.get() && (System.currentTimeMillis() - streamStart) < maxWaitMs) {
                 evalJs(wv, pollScript)
-                if (!gotAnyContent.get() && (System.currentTimeMillis() - streamStart) > firstTokenLimitMs) {
+                // Do NOT timeout while the stop button is visible (model/task is actively working!)
+                if (!gotAnyContent.get() && !isGeneratingNow.get() && (System.currentTimeMillis() - streamStart) > firstTokenLimitMs) {
                     com.gemini.hw.core.network.NetworkDebugLog.log(
                         event = "WC_TIMEOUT",
                         target = resolvedConvoId.get().ifBlank { "new" },
                         durationMs = System.currentTimeMillis() - streamStart,
-                        note = "task=$isTaskMode",
+                        note = "task=$isTaskMode mode=$modeRes ${lastDiag.get()}",
                         isError = true
                     )
                     throw IllegalStateException("WebView WebChannel produced no content within ${firstTokenLimitMs}ms")
                 }
-                if (gotAnyContent.get() && (System.currentTimeMillis() - lastChangeAt) > 25_000L) {
+                if (gotAnyContent.get() && !isGeneratingNow.get() && (System.currentTimeMillis() - lastChangeAt) > 25_000L) {
                     break
                 }
                 delay(POLL_INTERVAL_MS)

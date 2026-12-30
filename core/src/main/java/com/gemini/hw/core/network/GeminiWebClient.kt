@@ -691,7 +691,11 @@ class GeminiWebClient(
                             if (candidates != null && candidates.length() > 0) {
                                 val firstCandidate = candidates.optJSONArray(0)
                                 val textParts = firstCandidate?.optJSONArray(1)
-                                val rawModelText = textParts?.optString(0, "") ?: ""
+                                val rawModelText = when (val firstEl = textParts?.opt(0)) {
+                                    is String -> firstEl
+                                    is JSONArray -> (firstEl.opt(0) as? String).orEmpty()
+                                    else -> ""
+                                }
                                 var replyChunk = sanitizeModelText(rawModelText)
 
                                 val rawThoughts = extractThoughts(firstCandidate)
@@ -1146,9 +1150,9 @@ class GeminiWebClient(
                                                     modelChoiceId = firstCand.optString(0, "").ifBlank { null }
                                                     modelThoughts = extractThoughts(firstCand)
                                                     val parts = firstCand.optJSONArray(1)
-                                                    val m1 = parts?.optJSONArray(0)?.optString(0, "") ?: ""
-                                                    val m2 = if (m1.isEmpty()) parts?.optString(0, "") ?: "" else m1
-                                                    val m3 = if (m2.isEmpty()) firstCand.optString(1, "") else m2
+                                                    val m1 = (parts?.optJSONArray(0)?.opt(0) as? String).orEmpty()
+                                                    val m2 = if (m1.isEmpty()) (parts?.opt(0) as? String).orEmpty() else m1
+                                                    val m3 = if (m2.isEmpty()) (firstCand.opt(1) as? String).orEmpty() else m2
                                                     val extractedMedia = extractCandidateMedia(
                                                         firstCand,
                                                         allowRecursiveImageFallback = m3.contains("image_generation_content")
