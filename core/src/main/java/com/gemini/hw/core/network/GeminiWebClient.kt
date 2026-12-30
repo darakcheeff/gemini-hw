@@ -1119,8 +1119,8 @@ class GeminiWebClient(
                                         val userAttachments = extractUserAttachments(turn.optJSONArray(2))
 
                                         val finalUserText = when {
-                                            userTranscription.isNotBlank() -> userTranscription
                                             userText.isNotBlank() -> userText
+                                            userTranscription.isNotBlank() -> userTranscription
                                             userAttachments.isNotEmpty() -> ""
                                             else -> "🎤 [Голосовой разговор]"
                                         }
@@ -2298,6 +2298,7 @@ class GeminiWebClient(
         internal fun sanitizeModelText(raw: String): String {
             return raw
                 .replace(Regex("""https?://googleusercontent\.com/\S+"""), "")
+                .replace(Regex("""\s*\[\d+(?:\.\d+)+(?:,\s*\d+(?:\.\d+)+)*\]"""), "")
                 .replace(Regex("""\n{3,}"""), "\n\n")
                 .trim()
         }
